@@ -209,7 +209,7 @@ def test_build_upgrade_channel_list(mock_get_snap_info):
     # and drops latest/edge/classic when testing a local snap build.
     c1 = snap.build_upgrade_channel_list(
         channels=["recent", "2"],
-        flavor="classic",
+        variant="classic",
         arch="amd64",
         ref="main",
         snap_path=snap_path,
@@ -226,7 +226,7 @@ def test_build_upgrade_channel_list(mock_get_snap_info):
     # and appends snap_path.
     c2 = snap.build_upgrade_channel_list(
         channels=["recent", "6"],
-        flavor="classic",
+        variant="classic",
         arch="amd64",
         ref="main",
         snap_path=snap_path,
@@ -246,7 +246,7 @@ def test_build_upgrade_channel_list(mock_get_snap_info):
     # Caps max_release at 1.34 and keeps 1.34-classic/stable -> snap_path hop.
     c3 = snap.build_upgrade_channel_list(
         channels=["recent", "6"],
-        flavor="classic",
+        variant="classic",
         arch="amd64",
         ref="main",
         snap_path=snap_path,
@@ -262,7 +262,7 @@ def test_build_upgrade_channel_list(mock_get_snap_info):
     # Case 4: release-1.32 PR (recent 2, min_release="1.32", ref="release-1.32", local 1.32 snap)
     c4 = snap.build_upgrade_channel_list(
         channels=["recent", "2"],
-        flavor="classic",
+        variant="classic",
         arch="amd64",
         ref="release-1.32",
         min_release="1.32",
@@ -274,7 +274,7 @@ def test_build_upgrade_channel_list(mock_get_snap_info):
     # Case 5: Unreleased next minor (recent 2 + local 1.38 snap when store max is 1.37)
     c5 = snap.build_upgrade_channel_list(
         channels=["recent", "2"],
-        flavor="classic",
+        variant="classic",
         arch="amd64",
         ref="main",
         snap_path=snap_path,
@@ -289,7 +289,7 @@ def test_build_upgrade_channel_list(mock_get_snap_info):
     # Case 6: Channel-only run on main without local snap includes latest/edge/classic
     c6 = snap.build_upgrade_channel_list(
         channels=["recent", "2"],
-        flavor="classic",
+        variant="classic",
         arch="amd64",
         ref="main",
     )
@@ -302,7 +302,7 @@ def test_build_upgrade_channel_list(mock_get_snap_info):
     # Case 7: Explicit channel list inserts local snap in order without deduplication
     c7 = snap.build_upgrade_channel_list(
         channels=["1.34-classic/stable", "1.36-classic/candidate"],
-        flavor="classic",
+        variant="classic",
         arch="amd64",
         snap_path=snap_path,
         local_snap_version=(1, 35),
@@ -317,7 +317,7 @@ def test_build_downgrade_channel_list(mock_get_snap_info):
     # On main, includes latest/edge/classic followed by the 2 most recent tracks descending
     assert snap.build_downgrade_channel_list(
         channels=["recent", "2"],
-        flavor="classic",
+        variant="classic",
         arch="amd64",
         ref="main",
     ) == [
@@ -329,7 +329,7 @@ def test_build_downgrade_channel_list(mock_get_snap_info):
     # On release-1.35, caps at 1.35 and omits latest/edge/classic
     assert snap.build_downgrade_channel_list(
         channels=["recent", "2"],
-        flavor="classic",
+        variant="classic",
         arch="amd64",
         ref="release-1.35",
     ) == [
@@ -343,7 +343,7 @@ def test_build_downgrade_channel_list(mock_get_snap_info):
     assert (
         snap.build_downgrade_channel_list(
             channels=explicit,
-            flavor="classic",
+            variant="classic",
             arch="amd64",
         )
         == explicit
@@ -353,8 +353,8 @@ def test_build_downgrade_channel_list(mock_get_snap_info):
 
 @patch("test_util.util._find_stable_track")
 def test_previous_track_from_branch(mock_find_stable):
-    mock_find_stable.side_effect = lambda maj, min, flavor: (
-        f"{maj}.{min}-{flavor}" if flavor else f"{maj}.{min}"
+    mock_find_stable.side_effect = lambda maj, min, variant: (
+        f"{maj}.{min}-{variant}" if variant else f"{maj}.{min}"
     )
 
     assert util._previous_track_from_branch("release-1.34") == "1.33-classic"
@@ -380,8 +380,8 @@ def test_previous_track_from_branch(mock_find_stable):
 
 @patch("test_util.util._find_stable_track")
 def test_previous_track_stacked_base_ref(mock_find_stable, monkeypatch):
-    mock_find_stable.side_effect = lambda maj, min, flavor: (
-        f"{maj}.{min}-{flavor}" if flavor else f"{maj}.{min}"
+    mock_find_stable.side_effect = lambda maj, min, variant: (
+        f"{maj}.{min}-{variant}" if variant else f"{maj}.{min}"
     )
     monkeypatch.setattr(config, "GH_BASE_REF", "backport/fix-1.34")
     monkeypatch.setattr(config, "GH_REF", None)
@@ -395,7 +395,7 @@ def test_downgrade_excludes_tracks_newer_than_latest_edge(mock_get_snap_info):
 
     assert snap.build_downgrade_channel_list(
         channels=["recent", "6"],
-        flavor="classic",
+        variant="classic",
         arch="amd64",
         ref="main",
         min_release="1.32",
@@ -411,7 +411,7 @@ def test_downgrade_excludes_tracks_newer_than_latest_edge(mock_get_snap_info):
 
     assert snap.build_downgrade_channel_list(
         channels=["recent", "2"],
-        flavor="classic",
+        variant="classic",
         arch="amd64",
         ref="main",
         min_release="1.32",
@@ -425,7 +425,7 @@ def test_downgrade_excludes_tracks_newer_than_latest_edge(mock_get_snap_info):
     for local_ver in ((1, 38), (1, 34)):
         assert snap.build_downgrade_channel_list(
             channels=["recent", "2"],
-            flavor="classic",
+            variant="classic",
             arch="amd64",
             ref="main",
             min_release="1.32",
@@ -443,7 +443,7 @@ def test_upgrade_excludes_tracks_newer_than_latest_edge(mock_get_snap_info):
 
     assert snap.build_upgrade_channel_list(
         channels=["recent", "6"],
-        flavor="classic",
+        variant="classic",
         arch="amd64",
         ref="main",
         min_release="1.32",
@@ -459,7 +459,7 @@ def test_upgrade_excludes_tracks_newer_than_latest_edge(mock_get_snap_info):
 
     assert snap.build_upgrade_channel_list(
         channels=["recent", "8"],
-        flavor="classic",
+        variant="classic",
         arch="amd64",
         ref="main",
         min_release="1.32",
@@ -483,7 +483,7 @@ def test_prerelease_and_release_branch_channel_caps(mock_get_snap_info):
     for ref in ("autoupdate/v1.38.0-rc", "refs/heads/autoupdate/v1.38.0-rc"):
         assert snap.build_downgrade_channel_list(
             channels=["recent", "2"],
-            flavor="classic",
+            variant="classic",
             arch="amd64",
             ref=ref,
         ) == [
@@ -492,7 +492,7 @@ def test_prerelease_and_release_branch_channel_caps(mock_get_snap_info):
         ]
         assert snap.build_upgrade_channel_list(
             channels=["recent", "2"],
-            flavor="classic",
+            variant="classic",
             arch="amd64",
             ref=ref,
         ) == [
@@ -502,7 +502,7 @@ def test_prerelease_and_release_branch_channel_caps(mock_get_snap_info):
 
     assert snap.build_downgrade_channel_list(
         channels=["recent", "2"],
-        flavor="classic",
+        variant="classic",
         arch="amd64",
         ref="autoupdate/v1.39.0-alpha",
     ) == [
@@ -511,7 +511,7 @@ def test_prerelease_and_release_branch_channel_caps(mock_get_snap_info):
     ]
     assert snap.build_upgrade_channel_list(
         channels=["recent", "2"],
-        flavor="classic",
+        variant="classic",
         arch="amd64",
         ref="autoupdate/v1.39.0-alpha",
         snap_path="/tmp/k8s.snap",
@@ -524,7 +524,7 @@ def test_prerelease_and_release_branch_channel_caps(mock_get_snap_info):
 
     assert snap.build_downgrade_channel_list(
         channels=["recent", "2"],
-        flavor="classic",
+        variant="classic",
         arch="amd64",
         ref="release-1.36",
     ) == [
@@ -535,7 +535,7 @@ def test_prerelease_and_release_branch_channel_caps(mock_get_snap_info):
     # Unrelated version-like numbers in feature branch names must not cap tracks.
     assert snap.build_downgrade_channel_list(
         channels=["recent", "2"],
-        flavor="classic",
+        variant="classic",
         arch="amd64",
         ref="fix/go-1.27-build-snap",
         local_snap_version=(1, 36),
@@ -546,7 +546,7 @@ def test_prerelease_and_release_branch_channel_caps(mock_get_snap_info):
 
 
 @patch("test_util.snap.get_snap_info")
-def test_get_most_stable_channels_caps_by_arch_and_flavor_latest_edge(
+def test_get_most_stable_channels_caps_by_arch_and_variant_latest_edge(
     mock_get_snap_info,
 ):
     mock_get_snap_info.return_value = {
@@ -576,11 +576,11 @@ def test_get_most_stable_channels_caps_by_arch_and_flavor_latest_edge(
                 "version": "v1.38.0-rc.0",
             },
             {
-                "channel": {"name": "1.36/stable", "architecture": "amd64"},
+                "channel": {"name": "1.36-classic/edge", "architecture": "amd64"},
                 "version": "v1.36.7",
             },
             {
-                "channel": {"name": "1.37/candidate", "architecture": "amd64"},
+                "channel": {"name": "1.37-classic/edge", "architecture": "amd64"},
                 "version": "v1.37.1",
             },
             {
@@ -645,7 +645,7 @@ def test_get_most_stable_channels_caps_by_arch_and_flavor_latest_edge(
         3, "strict", "amd64", include_latest=True, reverse=True
     ) == [
         "latest/edge/strict",
-        "1.36/stable",
+        "1.36-classic/edge/strict",
     ]
 
     # Explicit max_release below latest/edge is kept; above latest/edge is clamped.

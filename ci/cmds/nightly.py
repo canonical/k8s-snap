@@ -44,7 +44,7 @@ _RESULT_KEY_FIELDS = (
     "arch",
     "channel",
     "artifact",
-    "flavor",
+    "variant",
     "substrate",
     "test",
 )
@@ -220,7 +220,7 @@ def _build_job_record(
         "revision": "",
         "artifact": "",
         "substrate": "lxd",
-        "flavor": "classic",
+        "variant": "classic",
         "runner": str(job.get("runner_name") or ""),
         "attempt": str(job.get("run_attempt") or ""),
         "sha": str(job.get("head_sha") or ""),
