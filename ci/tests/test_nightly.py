@@ -39,7 +39,7 @@ def _record(test: str, attempt: str, **fields) -> dict:
         "arch": "amd64",
         "channel": "latest/edge",
         "artifact": "",
-        "flavor": "",
+        "variant": "",
         "substrate": "lxd",
         "test": test,
         "attempt": attempt,
