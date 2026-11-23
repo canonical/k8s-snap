@@ -1,0 +1,135 @@
+assumes:
+  - snapd2.62
+
+environment:
+  OPENSSL_MODULES: /usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR/ossl-modules
+
+layout:
+  /etc/kubernetes:
+    bind: $SNAP_COMMON/etc/kubernetes
+  /etc/cni/net.d:
+    bind: $SNAP_COMMON/etc/cni/net.d
+  /opt/cni/bin:
+    bind: $SNAP_COMMON/opt/cni/bin
+  /var/lib/kubelet:
+    bind: $SNAP_COMMON/var/lib/kubelet
+  /var/lib/cni:
+    bind: $SNAP_COMMON/var/lib/cni
+  /var/log/pods:
+    bind: $SNAP_COMMON/var/log/pods
+  /var/log/containers:
+    bind: $SNAP_COMMON/var/log/containers
+  /var/log/kubernetes:
+    bind: $SNAP_COMMON/var/log/kubernetes
+
+plugs:
+  home-read-all:
+    interface: home
+    read: all
+  docker-privileged:
+    interface: docker-support
+    privileged-containers: true
+  k8s-kubelet:
+    interface: kubernetes-support
+    flavor: kubelet
+  k8s-kubeproxy:
+    interface: kubernetes-support
+    flavor: kubeproxy
+  cilium-cleanup:
+    interface: system-files
+    read:
+      - /sys/fs/bpf
+    write:
+      - /run/cilium
+      - /sys/fs/bpf/cilium
+      - /sys/fs/bpf/tc/globals
+  cilium-module-load:
+    interface: kernel-module-load
+    modules:
+      - name: iptable_raw
+        load: on-boot
+      - name: xt_socket
+        load: on-boot
+
+apps:
+  k8s:
+    plugs:
+      - firewall-control
+      - home-read-all
+      - kernel-module-observe
+      - log-observe
+      - mount-observe
+      - network
+      - network-bind
+      - network-observe
+      - system-observe
+  containerd:
+    plugs:
+      - cilium-module-load
+      - docker-privileged
+      - network-control
+  etcd:
+    plugs:
+      - network
+      - network-bind
+  k8sd:
+    plugs:
+      - block-devices
+      - cilium-cleanup
+      - firewall-control
+      - kernel-module-observe
+      - k8s-kubelet
+      - mount-observe
+      - network
+      - network-bind
+      - network-control
+      - network-observe
+      - process-control
+      - system-observe
+  kubelet:
+    plugs:
+      - docker-privileged
+      - firewall-control
+      - network
+      - network-bind
+      - network-observe
+      - system-observe
+  kube-apiserver:
+    plugs:
+      - network
+      - network-bind
+  kube-controller-manager:
+    plugs:
+      - network
+      - network-bind
+  kube-proxy:
+    plugs:
+      - firewall-control
+      - k8s-kubeproxy
+      - kernel-module-observe
+      - network
+      - network-bind
+      - network-control
+      - network-observe
+  kube-scheduler:
+    plugs:
+      - network
+      - network-bind
+  k8s-apiserver-proxy:
+    plugs:
+      - network
+      - network-bind
+
+hooks:
+  remove:
+    plugs:
+      - block-devices
+      - cilium-cleanup
+      - firewall-control
+      - kernel-module-observe
+      - k8s-kubelet
+      - mount-observe
+      - network-control
+      - network-observe
+      - process-control
+      - system-observe
