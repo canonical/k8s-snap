@@ -1,0 +1,107 @@
+schema: 2
+document:
+  kind: frame
+  title: Canonical Kubernetes system context
+  arrows:
+    - source: k8s_admin
+      target: k8s_charm
+      label:
+        - Manages
+        - lifecycle
+    - source: k8s_admin
+      target: k8s_snap
+      label:
+        - Configures
+        - cluster
+    - source: k8s_charm
+      target: k8s_snap
+      label:
+        - Orchestrates
+        - lifecycle
+    - source: k8s_user
+      target: k8s_snap
+      label:
+        - Consumes
+        - workloads
+    - source: k8s_snap
+      target: load_balancer
+      label:
+        - Routes client
+        - requests
+    - source: k8s_snap
+      target: storage
+      label:
+        - Persists
+        - workload data
+    - source: k8s_snap
+      target: identity_management
+      label:
+        - Retrieves user
+        - identities
+    - source: k8s_snap
+      target: external_datastore
+      label:
+        - Stores cluster
+        - state
+  root:
+    id: page
+    padding: 24
+    direction: vertical
+    align: top-center
+    children:
+      - id: actors
+        direction: horizontal
+        align: top-left
+        children:
+          - id: k8s_admin
+            heading: K8s admin
+            icon: Admin.svg
+            label:
+              - Configures cluster
+              - and workloads
+          - id: k8s_charm
+            heading: K8s charm
+            label:
+              - Automates cluster
+              - lifecycle
+          - id: k8s_user
+            heading: K8s user
+            icon: User.svg
+            label:
+              - Consumes hosted
+              - workloads
+      - id: focal_system
+        direction: horizontal
+        align: top-center
+        children:
+          - id: k8s_snap
+            variant: highlight-orange
+            heading: K8s snap distribution
+            label:
+              - Canonical Kubernetes in a snap
+      - id: external_systems
+        direction: horizontal
+        align: top-left
+        children:
+          - id: load_balancer
+            heading: Load balancer
+            label:
+              - Offered by the substrate
+              - (cloud), replaceable
+          - id: storage
+            heading: Storage
+            label:
+              - Offered by the substrate
+              - (cloud), replaceable
+          - id: identity_management
+            heading: Identity management
+            label:
+              - Offered by the substrate
+              - (cloud), replaceable
+          - id: external_datastore
+            heading: External datastore
+            label:
+              - etcd
+layout:
+  engine: v3
+  engines: {}

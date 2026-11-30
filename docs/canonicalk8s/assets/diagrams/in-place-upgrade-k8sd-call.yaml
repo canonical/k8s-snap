@@ -1,0 +1,44 @@
+schema: 2
+document:
+  kind: frame
+  title: Single machine upgrade controller calls k8sd endpoints
+  arrows:
+    - id: step_1
+      source: controller
+      target: k8sd
+      label: 1. /snap/refresh
+    - id: step_2
+      source: controller
+      target: k8sd
+      label: 2. /snap/refresh-status
+    - id: step_3
+      source: k8sd
+      target: controller
+      label: 3. Status
+  root:
+    id: page
+    padding: 24
+    direction: vertical
+    align: top-left
+    children:
+      - id: controller
+        level: 2
+        sizing_w: fill
+        heading: Single machine in-place upgrade controller
+        helper: Triggers and polls snap refresh
+      - id: machine
+        level: 2
+        sizing_w: fill
+        heading: Machine
+        direction: vertical
+        children:
+          - id: k8sd
+            sizing_w: fill
+            heading: k8sd
+            label:
+              - Canonical Kubernetes daemon
+layout:
+  engine: v3
+  engines:
+    v3:
+      options: {}
