@@ -20,7 +20,7 @@ def sh(cmd: str) -> str:
 
 def get_pull_requests() -> list:
     """Fetch open pull requests matching some label."""
-    prs_json = sh("gh pr list --state open --json number,labels")
+    prs_json = sh("gh pr list --state open --json number,labels,headRefOid")
     prs = json.loads(prs_json)
     return [pr for pr in prs if any(label["name"] == LABEL for label in pr["labels"])]
 
@@ -48,9 +48,8 @@ def head_runs_passed(head_sha: str) -> bool:
     )
 
 
-def check_pr_passed(pr_number) -> bool:
+def check_pr_passed(pr_number, head_sha) -> bool:
     """Check if all status checks passed for the given PR."""
-    head_sha = sh(f"gh pr view {pr_number} --json headRefOid --jq .headRefOid")
     if not head_runs_passed(head_sha):
         return False
 
@@ -68,10 +67,11 @@ def check_pr_passed(pr_number) -> bool:
     return all(check["bucket"] in ["pass", "skipping"] for check in checks)
 
 
-def merge_pr(pr_number) -> None:
+def merge_pr(pr_number, head_sha) -> None:
     """Merge the PR using admin bypass, no review step required."""
     print(f"All status checks passed for PR #{pr_number}. Proceeding with merge...")
-    sh(f"gh pr merge {pr_number} --admin --squash")
+    # Refuse the merge if the head moved after the checks were evaluated.
+    sh(f"gh pr merge {pr_number} --admin --squash --match-head-commit {head_sha}")
 
 
 def process_pull_requests():
@@ -82,8 +82,8 @@ def process_pull_requests():
     for pr in prs:
         pr_number: int = pr["number"]
         try:
-            if check_pr_passed(pr_number):
-                merge_pr(pr_number)
+            if check_pr_passed(pr_number, pr["headRefOid"]):
+                merge_pr(pr_number, pr["headRefOid"])
             else:
                 print(f"Status checks have not passed for PR #{pr_number}. Skipping merge.")
         except Exception as e:
