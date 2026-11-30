@@ -24,7 +24,9 @@ and scheduling of workloads.
 
 This is the overview of a {{product}} cluster:
 
-![cluster6][]
+```{figure} /assets/diagrams/cluster-topology.svg
+   :alt: A control plane node and a worker node each run the k8s snap. On both, k8sd configures the Kubernetes services, which manage the workload pods. The worker's k8sd interacts with the control plane's k8sd.
+```
 
 ## The role of `k8sd` in Kubernetes clustering
 
@@ -72,10 +74,6 @@ entire life-cycle. Their components include:
     by the user.
 - **Container Runtime**: The software responsible for running containers. In
     {{product}} the runtime is `containerd`.
-
-<!-- IMAGES -->
-
-[cluster6]: https://assets.ubuntu.com/v1/e6d02e9c-cluster6.svg
 
 <!-- LINKS -->
 

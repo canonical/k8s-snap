@@ -1,0 +1,137 @@
+schema: 2
+document:
+  kind: frame
+  title: Canonical Kubernetes cluster topology
+  arrows:
+    - id: cp_k8sd_configures_services
+      source: cp_k8sd
+      target: cp_services
+      label: Configures
+    - id: cp_k8sd_keeps_state
+      source: cp_k8sd
+      target: cp_cluster_datastore
+      label: Keeps state in
+    - id: cp_services_keeps_state
+      source: cp_services
+      target: cp_k8s_datastore
+      label: Keeps state in
+    - id: cp_services_manages_workloads
+      source: cp_services
+      target: cp_pods
+      label: Manages
+    - id: worker_k8sd_interacts_cp_k8sd
+      source: worker_k8sd
+      target: cp_k8sd
+      label: Interacts with
+    - id: worker_k8sd_configures_services
+      source: worker_k8sd
+      target: worker_services
+      label: Configures
+    - id: worker_services_manages_workloads
+      source: worker_services
+      target: worker_pods
+      label: Manages
+  root:
+    id: page
+    padding: 24
+    direction: vertical
+    sizing_w: hug
+    sizing_h: hug
+    align: top-left
+    children:
+      - id: control_plane_node
+        level: 3
+        heading: Control plane node
+        direction: vertical
+        sizing_w: fill
+        align: top-right
+        children:
+          - id: cp_workloads
+            level: 2
+            heading: Workloads
+            sizing_w: hug
+            children:
+              - id: cp_pods
+                sizing_w: hug
+                heading: Pods
+                label:
+                  - Application containers
+          - id: cp_snap
+            level: 2
+            heading: k8s snap
+            direction: horizontal
+            sizing_w: hug
+            children:
+              - id: cp_datastores
+                direction: vertical
+                sizing_w: hug
+                sizing_h: fill
+                justify: space-between
+                children:
+                  - id: cp_k8s_datastore
+                    sizing_w: hug
+                    heading: Kubernetes datastore
+                    label:
+                      - Dqlite, Kubernetes state
+                  - id: cp_cluster_datastore
+                    sizing_w: hug
+                    heading: Cluster datastore
+                    label:
+                      - Dqlite, cluster configuration
+              - id: cp_daemons
+                direction: vertical
+                sizing_w: hug
+                children:
+                  - id: cp_services
+                    sizing_w: hug
+                    heading: Kubernetes services
+                    label:
+                      - kube-apiserver, kube-scheduler,
+                      - kube-controller-manager,
+                      - kubelet, kube-proxy, containerd
+                  - id: cp_k8sd
+                    sizing_w: hug
+                    heading: k8sd
+                    label:
+                      - Cluster coordination
+                      - and operations
+      - id: worker_node
+        level: 3
+        heading: Worker node
+        direction: vertical
+        sizing_w: fill
+        align: top-left
+        children:
+          - id: worker_snap
+            level: 2
+            heading: k8s snap
+            direction: horizontal
+            sizing_w: fill
+            justify: space-between
+            children:
+              - id: worker_services
+                sizing_w: hug
+                heading: Kubernetes services
+                label:
+                  - kubelet, kube-proxy, containerd
+              - id: worker_k8sd
+                sizing_w: hug
+                heading: k8sd
+                label:
+                  - Node lifecycle and
+                  - cluster coordination
+          - id: worker_workloads
+            level: 2
+            heading: Workloads
+            sizing_w: hug
+            children:
+              - id: worker_pods
+                sizing_w: hug
+                heading: Pods
+                label:
+                  - Application containers
+layout:
+  engine: v3
+  engines:
+    v3:
+      options: {}
