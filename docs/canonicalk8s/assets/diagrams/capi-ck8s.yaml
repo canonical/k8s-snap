@@ -83,7 +83,7 @@ document:
                 children:
                   - id: cabpck
                     sizing_w: hug
-                    heading: CABCK
+                    heading: CABPCK
                     label:
                       - Cluster API
                       - Bootstrap Provider
