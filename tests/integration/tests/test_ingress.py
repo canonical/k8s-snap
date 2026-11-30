@@ -125,7 +125,11 @@ def test_ingress(instances: List[harness.Instance]):
 
     util.stubbornly(retries=10, delay_s=5).on(instance).until(
         lambda p: "Welcome to nginx!" in p.stdout.decode()
-    ).exec(["curl", f"localhost:{ingress_http_port}", "-H", "Host: foo.bar.com"])
+    ).exec(
+        util.http_request_cmd(
+            f"http://localhost:{ingress_http_port}", headers={"Host": "foo.bar.com"}
+        )
+    )
 
     # Test the ingress service via loadbalancer IP
     ingress_ip = get_external_service_ip(
@@ -137,4 +141,6 @@ def test_ingress(instances: List[harness.Instance]):
     assert ingress_ip, "No ingress IP found."
     util.stubbornly(retries=10, delay_s=5).on(instance).until(
         lambda p: "Welcome to nginx!" in p.stdout.decode()
-    ).exec(["curl", f"{ingress_ip}", "-H", "Host: foo.bar.com"])
+    ).exec(
+        util.http_request_cmd(f"http://{ingress_ip}", headers={"Host": "foo.bar.com"})
+    )
