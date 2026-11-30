@@ -6,6 +6,7 @@ import json
 import sys
 
 LABEL = "automerge"
+PASSING_CONCLUSIONS = {"success", "skipped", "neutral"}
 
 
 def sh(cmd: str) -> str:
@@ -24,8 +25,34 @@ def get_pull_requests() -> list:
     return [pr for pr in prs if any(label["name"] == LABEL for label in pr["labels"])]
 
 
+def head_runs_passed(head_sha: str) -> bool:
+    """Check that Actions ran on the head commit and every latest run passed.
+
+    Runs awaiting approval create no check runs, so `gh pr checks` alone
+    cannot tell skipped CI apart from green CI.
+    """
+    runs = json.loads(sh(
+        f"gh api --paginate --slurp "
+        f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={head_sha}&per_page=100"
+    ))
+    latest = {}
+    for page in runs:
+        for run in page["workflow_runs"]:
+            key = (run["workflow_id"], run["event"])
+            if key not in latest or run["created_at"] > latest[key]["created_at"]:
+                latest[key] = run
+    return bool(latest) and all(
+        run["status"] == "completed" and run["conclusion"] in PASSING_CONCLUSIONS
+        for run in latest.values()
+    )
+
+
 def check_pr_passed(pr_number) -> bool:
     """Check if all status checks passed for the given PR."""
+    head_sha = sh(f"gh pr view {pr_number} --json headRefOid --jq .headRefOid")
+    if not head_runs_passed(head_sha):
+        return False
+
     # gh pr checks exits non-zero when checks are pending or failed, but still
     # emits valid JSON to stdout. Avoid raising so pending PRs are quietly
     # skipped rather than counted as processing errors.
