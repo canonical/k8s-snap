@@ -61,7 +61,9 @@ datastore installation such as the use of an external `etcd`.
 
 Looking more closely at what is contained within the K8s snap itself:
 
-![cluster1][]
+```{figure} /assets/diagrams/k8s-snap-containers.svg
+   :alt: Inside the k8s snap, k8sd configures the Kubernetes core components and container runtime and stores its configuration in the Dqlite cluster datastore, while the core components keep state in etcd, which an external datastore can replace.
+```
 
 The `k8s` snap distribution includes the following:
 
@@ -151,10 +153,6 @@ enabling integrations such as connectivity with an external `etcd` datastore
 and the sharing of observability data with the [`Canonical Observability Stack
 (COS)`][COS docs]. This modular and integrated approach facilitates a robust
 and flexible {{product}} deployment managed through Juju.
-
-<!-- IMAGES -->
-
-[cluster1]: https://assets.ubuntu.com/v1/77231bb7-k8s_snap_context_view.svg
 
 <!-- LINKS -->
 [C4 model]:           https://c4model.com/
