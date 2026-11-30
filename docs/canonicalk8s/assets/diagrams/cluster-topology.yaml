@@ -23,6 +23,10 @@ document:
       source: worker_k8sd
       target: cp_k8sd
       label: Interacts with
+    - id: worker_services_forwards_api
+      source: worker_services
+      target: control_plane_node
+      label: Forwards API requests
     - id: worker_k8sd_configures_services
       source: worker_k8sd
       target: worker_services
@@ -113,7 +117,8 @@ document:
                 sizing_w: hug
                 heading: Kubernetes services
                 label:
-                  - kubelet, kube-proxy, containerd
+                  - kubelet, kube-proxy, containerd,
+                  - local API server proxy
               - id: worker_k8sd
                 sizing_w: hug
                 heading: k8sd
