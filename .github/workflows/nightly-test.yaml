@@ -136,6 +136,35 @@ jobs:
             const resultsDir = path.resolve('results');
             fs.mkdirSync(resultsDir, { recursive: true });
 
+            // @actions/artifact never retries connection errors such as ECONNRESET, so a
+            // single reset among thousands of downloads would otherwise drop the report.
+            const maxAttempts = 5;
+            const downloadWithRetry = async (artifact, dest) => {
+              for (let attempt = 1; ; attempt++) {
+                try {
+                  const outcome = await artifactClient.downloadArtifact(artifact.id, {
+                    path: dest,
+                    expectedHash: artifact.digest || undefined,
+                  });
+                  if (outcome.digestMismatch) {
+                    throw new Error('digest validation failed');
+                  }
+                  return;
+                } catch (err) {
+                  if (attempt === maxAttempts) {
+                    throw new Error(
+                      `Failed to download artifact ${artifact.name} (ID ${artifact.id}) after ${maxAttempts} attempts: ${err.message}`
+                    );
+                  }
+                  core.warning(
+                    `Download of artifact ${artifact.name} (ID ${artifact.id}) failed on attempt ${attempt}/${maxAttempts}: ${err.message}`
+                  );
+                  fs.rmSync(dest, { recursive: true, force: true });
+                  await new Promise((resolve) => setTimeout(resolve, 2 ** attempt * 1000));
+                }
+              }
+            };
+
             const concurrency = 10;
             const resultsByTuple = new Map();
             for (let i = 0; i < targets.length; i += concurrency) {
@@ -143,15 +172,7 @@ jobs:
               const batchEntries = await Promise.all(
                 batch.map(async (artifact) => {
                   const dest = path.join(resultsDir, String(artifact.id));
-                  const outcome = await artifactClient.downloadArtifact(artifact.id, {
-                    path: dest,
-                    expectedHash: artifact.digest || undefined,
-                  });
-                  if (outcome.digestMismatch) {
-                    throw new Error(
-                      `Digest validation failed for artifact ${artifact.name} (ID ${artifact.id})`
-                    );
-                  }
+                  await downloadWithRetry(artifact, dest);
                   const jsonPath = path.join(dest, 'result.json');
                   if (!fs.existsSync(jsonPath)) {
                     throw new Error(
