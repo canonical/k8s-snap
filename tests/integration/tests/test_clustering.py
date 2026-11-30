@@ -166,20 +166,14 @@ def test_etcd_learner_promotion(instances: List[harness.Instance]):
         else "/etc/kubernetes/pki"
     )
     proc = cluster_node.exec(
-        [
-            "curl",
-            "--cacert",
-            f"{pki_dir}/etcd/ca.crt",
-            "--cert",
-            f"{pki_dir}/apiserver-etcd-client.crt",
-            "--key",
-            f"{pki_dir}/apiserver-etcd-client.key",
+        util.http_request_cmd(
             "https://127.0.0.1:2379/v3/cluster/member/list",
-            "-X",
-            "POST",
-            "-H",
-            "'Content-Type: application/json'",
-        ],
+            method="POST",
+            headers={"Content-Type": "application/json"},
+            cacert=f"{pki_dir}/etcd/ca.crt",
+            cert=f"{pki_dir}/apiserver-etcd-client.crt",
+            key=f"{pki_dir}/apiserver-etcd-client.key",
+        ),
         capture_output=True,
         text=True,
     )

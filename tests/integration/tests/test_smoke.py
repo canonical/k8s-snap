@@ -72,19 +72,16 @@ def test_smoke(instances: List[harness.Instance]):
     }
 
     resp = instance.exec(
-        [
-            "curl",
-            "-XPOST",
-            "-H",
-            "Content-Type: application/json",
-            "-H",
-            "capi-auth-token: my-secret-token",
-            "--data",
-            json.dumps(body),
-            "--unix-socket",
-            "/var/snap/k8s/common/var/lib/k8sd/state/control.socket",
+        util.http_request_cmd(
             "http://localhost/1.0/x/capi/generate-join-token",
-        ],
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "capi-auth-token": "my-secret-token",
+            },
+            data=json.dumps(body),
+            unix_socket="/var/snap/k8s/common/var/lib/k8sd/state/control.socket",
+        ),
         capture_output=True,
     )
     response = json.loads(resp.stdout.decode())
@@ -96,17 +93,15 @@ def test_smoke(instances: List[harness.Instance]):
     assert metadata.get("token"), "Token not found in the generate-join-token response."
 
     resp = instance.exec(
-        [
-            "curl",
-            "-XPOST",
-            "-H",
-            "Content-Type: application/json",
-            "-H",
-            "node-token: my-node-token",
-            "--unix-socket",
-            "/var/snap/k8s/common/var/lib/k8sd/state/control.socket",
+        util.http_request_cmd(
             "http://localhost/1.0/x/capi/certificates-expiry",
-        ],
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "node-token": "my-node-token",
+            },
+            unix_socket="/var/snap/k8s/common/var/lib/k8sd/state/control.socket",
+        ),
         capture_output=True,
     )
     response = json.loads(resp.stdout.decode())
