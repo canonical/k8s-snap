@@ -28,9 +28,20 @@ All runtime config is via `TEST_*` environment variables. Key variables:
 | `TEST_LXD_IMAGE` | `ubuntu:22.04` | LXD image for containers |
 | `TEST_VERSION_UPGRADE_CHANNELS` | _(none)_ | Space-separated channel list for upgrade tests |
 | `TEST_INSPECTION_REPORTS_DIR` | _(none)_ | Directory for post-test inspection reports |
+| `TEST_MULTIPASS_IMAGE` | `22.04` | Multipass image; a `core:` image (e.g. `core:core24`) runs the nodes on Ubuntu Core |
 
 Constants (paths, URLs, versions) live in `tests/test_util/config.py`. Read it before
 adding new configuration values.
+
+To run the tests on Ubuntu Core, use the strict snap on Multipass Core VMs. Core has no
+apt or curl, so the registry mirror and snap preloading must be off and in-instance HTTP
+requests must use `util.http_request_cmd` instead of `curl`:
+
+```bash
+TEST_SUBSTRATE=multipass TEST_MULTIPASS_IMAGE=core:core24 TEST_VARIANT=strict \
+TEST_SNAP=$HOME/k8s-strict.snap TEST_USE_LOCAL_MIRROR=0 TEST_PRELOAD_SNAPS=0 \
+tox -e integration -- tests/test_smoke.py
+```
 
 ## Test Tagging
 

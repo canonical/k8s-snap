@@ -321,7 +321,9 @@ def setup_core_dumps(instance: harness.Instance):
     LOG.info("Configuring core dumps. Pattern: %s", core_pattern)
     instance.exec(["echo", core_pattern, ">", "/proc/sys/kernel/core_pattern"])
     instance.exec(["echo", "1", ">", "/proc/sys/fs/suid_dumpable"])
-    instance.exec(["snap", "set", "system", "system.coredump.enable=true"])
+    # Ubuntu Core 24 rejects this option; the core_pattern above is enough there.
+    if not config.UBUNTU_CORE:
+        instance.exec(["snap", "set", "system", "system.coredump.enable=true"])
 
 
 # Must not contain ">" or "&&": harness exec skips shell quoting for those.
