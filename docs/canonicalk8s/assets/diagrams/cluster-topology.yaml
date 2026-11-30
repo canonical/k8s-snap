@@ -72,7 +72,7 @@ document:
                     sizing_w: hug
                     heading: Kubernetes datastore
                     label:
-                      - Dqlite, Kubernetes state
+                      - etcd, Kubernetes state
                   - id: cp_cluster_datastore
                     sizing_w: hug
                     heading: Cluster datastore
