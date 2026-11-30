@@ -5,6 +5,14 @@ import subprocess
 from functools import cached_property, partial
 from typing import List
 
+# Map kernel machine names to Debian/snap architecture names.
+DEB_ARCH = {
+    "x86_64": "amd64",
+    "aarch64": "arm64",
+    "ppc64le": "ppc64el",
+    "s390x": "s390x",
+}
+
 
 class HarnessError(Exception):
     """Base error for all our harness failures"""
@@ -35,12 +43,14 @@ class Instance:
         """Return the architecture of the instance"""
         for attempt in range(3):
             try:
-                return self.exec(
-                    ["dpkg", "--print-architecture"],
+                # dpkg is not available on Ubuntu Core.
+                machine = self.exec(
+                    ["uname", "-m"],
                     text=True,
                     capture_output=True,
                     timeout=60,
                 ).stdout.strip()
+                return DEB_ARCH.get(machine, machine)
             except subprocess.TimeoutExpired:
                 if attempt == 2:
                     raise

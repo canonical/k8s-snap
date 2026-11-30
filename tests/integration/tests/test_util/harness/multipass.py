@@ -68,6 +68,10 @@ class MultipassHarness(Harness):
                 "--disk",
                 self.disk,
             ]
+            if config.UBUNTU_CORE:
+                # Core seeds itself on first boot, which exceeds the default 5 minute
+                # launch timeout on nested-virtualization CI runners.
+                cmd += ["--timeout", "1200"]
 
             if self.cloud_init:
 
@@ -134,6 +138,24 @@ class MultipassHarness(Harness):
         stubbornly(retries=5, delay_s=5).on(instance).exec(
             ["snap", "wait", "system", "seed.loaded"]
         )
+        if config.UBUNTU_CORE:
+            # Ubuntu Core auto-refreshes its kernel and gadget shortly after first
+            # boot and reboots the node mid-test, so hold and abort refreshes.
+            self.exec(instance_id, ["snap", "refresh", "--hold"])
+            self.exec(
+                instance_id,
+                [
+                    "bash",
+                    "-c",
+                    "snap changes | awk '$2 ~ /^(Do|Doing)$/ && /Auto-refresh/"
+                    " {print $1}' | xargs -r -n1 snap abort || true",
+                ],
+            )
+            # The image's snapd predates AppArmor rules the snap relies on, e.g. Go
+            # reading /proc/<pid>/mountinfo; refreshing snapd does not reboot.
+            stubbornly(retries=5, delay_s=10).on(instance).exec(
+                ["snap", "refresh", "snapd"], timeout=60 * 5
+            )
         if network_type in ("IPv6", "dualstack"):
             LOG.debug("Enabling IPv6 support in instance %s", instance_id)
             try:
