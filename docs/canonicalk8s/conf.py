@@ -205,6 +205,7 @@ linkcheck_ignore = [
     'https://kubernetes.io/releases',
     'https://etcd.io/docs',
     'https://cluster-api.sigs.k8s.io',
+    r"https://kubernetes\.slack\.com/.*",
 ]
 
 # A regex list of URLs where anchors are ignored by 'make linkcheck'
