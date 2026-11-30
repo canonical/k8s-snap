@@ -156,7 +156,7 @@ def _test_loadbalancer(instances: List[harness.Instance], k8s_net_type: K8sNetTy
     LOG.info(f"Reaching out to service with service_ip = {service_ip}")
     util.stubbornly(retries=40, delay_s=5).on(tester_instance).until(
         lambda p: "Welcome to nginx!" in p.stdout.decode()
-    ).exec(["curl", service_ip])
+    ).exec(util.http_request_cmd(f"http://{service_ip}"))
 
 
 # ---------------------------------------------------------------------------

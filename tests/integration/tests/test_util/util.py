@@ -324,6 +324,55 @@ def setup_core_dumps(instance: harness.Instance):
     instance.exec(["snap", "set", "system", "system.coredump.enable=true"])
 
 
+# Must not contain ">" or "&&": harness exec skips shell quoting for those.
+_HTTP_REQUEST_SCRIPT = """
+import http.client, json, socket, ssl, sys
+from urllib.parse import urlsplit
+a = json.loads(sys.argv[1])
+u = urlsplit(a["url"])
+if u.scheme == "https":
+    ctx = ssl.create_default_context(cafile=a["cacert"])
+    if a["cert"]:
+        ctx.load_cert_chain(a["cert"], a["key"])
+    conn = http.client.HTTPSConnection(u.hostname, u.port or 443, context=ctx, timeout=30)
+else:
+    conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=30)
+if a["unix_socket"]:
+    conn.sock = socket.socket(socket.AF_UNIX)
+    conn.sock.connect(a["unix_socket"])
+path = (u.path or "/") + ("?" + u.query if u.query else "")
+conn.request(a["method"], path, body=a["data"], headers=a["headers"])
+sys.stdout.write(conn.getresponse().read().decode())
+"""
+
+
+def http_request_cmd(
+    url: str,
+    method: str = "GET",
+    headers: Optional[Dict[str, str]] = None,
+    data: Optional[str] = None,
+    unix_socket: Optional[str] = None,
+    cacert: Optional[str] = None,
+    cert: Optional[str] = None,
+    key: Optional[str] = None,
+) -> List[str]:
+    """Return a command that sends an HTTP request and prints the response body.
+
+    Uses python3, as curl is not available on Ubuntu Core.
+    """
+    args = {
+        "url": url,
+        "method": method,
+        "headers": headers or {},
+        "data": data,
+        "unix_socket": unix_socket,
+        "cacert": cacert,
+        "cert": cert,
+        "key": key,
+    }
+    return ["python3", "-c", _HTTP_REQUEST_SCRIPT, json.dumps(args)]
+
+
 def configure_cpuset_controller(instance: harness.Instance):
     """Make the cpuset controller available to system services."""
     online_cpus = (
@@ -2381,20 +2430,14 @@ def diverged_cluster_memberships(
             else "/etc/kubernetes/pki"
         )
         proc = control_node.exec(
-            [
-                "curl",
-                "--cacert",
-                f"{pki_dir}/etcd/ca.crt",
-                "--cert",
-                f"{pki_dir}/apiserver-etcd-client.crt",
-                "--key",
-                f"{pki_dir}/apiserver-etcd-client.key",
+            http_request_cmd(
                 "https://127.0.0.1:2379/v3/cluster/member/list",
-                "-X",
-                "POST",
-                "-H",
-                "'Content-Type: application/json'",
-            ],
+                method="POST",
+                headers={"Content-Type": "application/json"},
+                cacert=f"{pki_dir}/etcd/ca.crt",
+                cert=f"{pki_dir}/apiserver-etcd-client.crt",
+                key=f"{pki_dir}/apiserver-etcd-client.key",
+            ),
             capture_output=True,
             text=True,
         )
