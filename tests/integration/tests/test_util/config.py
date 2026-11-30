@@ -55,6 +55,12 @@ SNAP_NAME = os.getenv("TEST_SNAP_NAME") or "k8s"
 # One of 'lxd' (default), 'juju', 'multipass', or 'bare_metal'.
 SUBSTRATE = os.getenv("TEST_SUBSTRATE") or "lxd"
 
+# UBUNTU_CORE is set when the test nodes run Ubuntu Core, i.e. Multipass VMs
+# launched from a Core image such as `core:core24`.
+UBUNTU_CORE = SUBSTRATE == "multipass" and (
+    os.getenv("TEST_MULTIPASS_IMAGE") or ""
+).startswith("core")
+
 # BARE_METAL_SSH_HOST is the hostname or IP of the target machine
 # when using the 'bare_metal' substrate.
 BARE_METAL_SSH_HOST = os.getenv("TEST_BARE_METAL_SSH_HOST") or ""
@@ -76,7 +82,10 @@ SKIP_CLEANUP = (os.getenv("TEST_SKIP_CLEANUP") or "") == "1"
 
 # Note that when using containers, this will override the host configuration.
 CORE_DUMP_PATTERN = (os.getenv("TEST_CORE_DUMP_PATTERN")) or r"core-%e.%p.%h"
-CORE_DUMP_DIR = (os.getenv("TEST_CORE_DUMP_DIR")) or "/var/crash"
+# /var/crash does not exist and cannot be created on the read-only Ubuntu Core rootfs.
+CORE_DUMP_DIR = (os.getenv("TEST_CORE_DUMP_DIR")) or (
+    "/var/lib/systemd/coredump" if UBUNTU_CORE else "/var/crash"
+)
 
 # INSPECTION_REPORTS_DIR is the directory where inspection reports are stored.
 # If empty, no reports are generated.
