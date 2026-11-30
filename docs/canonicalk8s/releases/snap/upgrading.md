@@ -48,6 +48,38 @@ clusters keep running `kube-proxy`: the refresh deliberately leaves the
 existing datapath in place, so moving to the eBPF replacement is an explicit
 opt-in.
 
+#### Check Cilium devices
+
+Before opting in, make sure Cilium manages the cluster-facing,
+LoadBalancer/VIP and default-route interfaces.
+
+Find the interface that carries the default route:
+
+```
+ip route show default
+```
+
+If the `k8sd/v1alpha1/cilium/devices` annotation is set, update it so it
+includes all of these interfaces. The following example sets the annotation
+using an explicit list; wildcards such as `eth+` are also supported:
+
+```
+sudo k8s set annotations="k8sd/v1alpha1/cilium/devices=eth0,eth1,eth2"
+```
+
+If the annotation is not set, Cilium auto-detects the devices. Confirm that the
+interfaces above were detected by checking the `Devices:` line in the Cilium
+agent status:
+
+```
+sudo k8s kubectl -n kube-system exec ds/cilium -- cilium-dbg status | grep Devices
+```
+
+If an interface is missing, for example a bridge or bond device that
+auto-detection ignores, set the annotation to list all required interfaces.
+
+#### Switch to the replacement
+
 To adopt the kube-proxy replacement on an upgraded cluster:
 
 ```
