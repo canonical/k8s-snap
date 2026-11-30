@@ -193,7 +193,7 @@ linkcheck_ignore = [
     'https://ceph.io',
     'https://charmhub.io/k8s',
     'https://charmhub.io/k8s-worker',
-    'http://slack.kubernetes.io',
+    'http://slack.kubernetes.io/',
     r'https://(?:www\.)?stigviewer\.com/.*',
     'https://www.squid-cache.org',
     'https://www.esd.whs.mil/portals/54/documents/dd/issuances/dodi/855101p.pdf',
@@ -205,6 +205,7 @@ linkcheck_ignore = [
     'https://kubernetes.io/releases',
     'https://etcd.io/docs',
     'https://cluster-api.sigs.k8s.io',
+    r"https://kubernetes\.slack\.com/.*",
 ]
 
 # A regex list of URLs where anchors are ignored by 'make linkcheck'
