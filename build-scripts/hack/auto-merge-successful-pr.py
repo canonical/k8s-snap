@@ -26,7 +26,7 @@ def get_pull_requests() -> list:
 
 
 def head_runs_passed(head_sha: str) -> bool:
-    """Check that Actions ran on the head commit and every latest run passed.
+    """Check that PR workflows ran on the head commit and every latest run passed.
 
     Runs awaiting approval create no check runs, so `gh pr checks` alone
     cannot tell skipped CI apart from green CI.
@@ -41,7 +41,8 @@ def head_runs_passed(head_sha: str) -> bool:
             key = (run["workflow_id"], run["event"])
             if key not in latest or run["created_at"] > latest[key]["created_at"]:
                 latest[key] = run
-    return bool(latest) and all(
+    # Dynamic runs (CodeQL, Copilot) don't prove the repo's own CI was triggered.
+    return any(run["event"] == "pull_request" for run in latest.values()) and all(
         run["status"] == "completed" and run["conclusion"] in PASSING_CONCLUSIONS
         for run in latest.values()
     )
