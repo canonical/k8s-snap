@@ -25,7 +25,7 @@ and scheduling of workloads.
 This is the overview of a {{product}} cluster:
 
 ```{figure} /assets/diagrams/cluster-topology.svg
-   :alt: A control plane node and a worker node each run the k8s snap. On both, k8sd configures the Kubernetes services, which manage the workload pods. The worker's k8sd interacts with the control plane's k8sd.
+   :alt: A control plane node and a worker node each run the k8s snap. On both, k8sd configures the Kubernetes services, which manage the workload pods. The worker's k8sd interacts with the control plane's k8sd, and the worker forwards API requests to the control plane.
 ```
 
 ## The role of `k8sd` in Kubernetes clustering
