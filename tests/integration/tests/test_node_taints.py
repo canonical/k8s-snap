@@ -57,14 +57,11 @@ def test_node_taints(instances: List[harness.Instance]):
 def get_node_taints(instance: harness.Instance) -> Any:
     """Get taints from the node status."""
     resp = instance.exec(
-        [
-            "curl",
-            "-H",
-            "Content-Type: application/json",
-            "--unix-socket",
-            "/var/snap/k8s/common/var/lib/k8sd/state/control.socket",
+        util.http_request_cmd(
             "http://localhost/1.0/k8sd/node",
-        ],
+            headers={"Content-Type": "application/json"},
+            unix_socket="/var/snap/k8s/common/var/lib/k8sd/state/control.socket",
+        ),
         capture_output=True,
     )
     assert resp.returncode == 0, "Failed to get node status."
