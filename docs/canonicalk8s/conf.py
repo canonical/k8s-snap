@@ -276,7 +276,8 @@ exclude_patterns = [
     "doc-cheat-sheet*",
     ".venv*",
     '_parts/*',
-    '/_parts'
+    '/_parts',
+    'assets/diagrams/README.md',
 ]
 
 # Adds custom CSS files, located remotely or in 'html_static_path'.
