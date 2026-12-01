@@ -4,6 +4,8 @@ myst:
     description: How to upgrade Canonical Kubernetes to new minor and patch versions.
 ---
 
+(charm-upgrade)=
+
 # How to upgrade {{product}} 
 
 It is recommended that you keep your Kubernetes deployment
@@ -212,36 +214,9 @@ will result in the units blocking and indicating they cannot upgrade.
 See Kubernetes' [version skew policy]
 ```
 
-### Upgrade from 1.35 to 1.36
+### Check version specific instructions
 
-Before you refresh `k8s` or `k8s-worker` to 1.36:
-
-- **Ubuntu base**: Run `juju status` and check the `Base` column for the
-  machines running either charm. If any still run Ubuntu 22.04 LTS, move
-  those units to a supported base. For an in-place upgrade to Ubuntu
-  24.04 LTS while still on 1.35, see [Juju's machine base upgrade guidance].
-  Refreshing a charm does not upgrade the operating system.
-- **Datastore**: Check which datastore the cluster uses:
-
-  ```sh
-  juju exec --unit k8s/leader -- sudo k8s status
-  ```
-
-  If the `datastore` line shows `k8s-dqlite`, do not refresh either charm.
-  Stay on 1.35 or deploy a new cluster backed by etcd and move your
-  workloads to it. There is no supported datastore migration.
-- **Cluster annotations**: Review the `cluster-annotations` setting on
-  `k8s`. After the upgrade, the charm can apply annotations that it
-  previously ignored.
-- **Terraform**: If you use either charm module directly, use v1 or v2
-  of the Terraform provider for Juju. In each module call, replace
-  `model = juju_model.<name>.name` with `model_uuid = juju_model.<name>.uuid`.
-  If you are still on provider v0, follow the [Juju provider upgrade guide].
-  Check `terraform plan` before applying any changes.
-
-Then follow the minor-upgrade steps below to refresh the charms. Do not
-refresh the snap directly. See the [1.36 charm release notes] for other
-changes that may affect your cluster.
+Check the "Upgrade notes" section of the {ref}`release notes <charm-release-notes-index>` for the version you are upgrading to, for any version-specific considerations or manual steps.
 
 ### Run the pre-upgrade-check
 
@@ -309,23 +284,6 @@ version of **Kubernetes** is listed in the application's **Version**.
 It is recommended that you run a [cluster validation][cluster-validation]
 to ensure that the cluster is fully functional.
 
-### Switch to Cilium service routing after upgrading
-
-If your cluster already uses `kube-proxy`, upgrading to 1.36 leaves it
-running. If you use the built-in Cilium network and want Cilium to handle
-service traffic instead, make this change during a maintenance window.
-
-```{caution}
-On 1.36, you cannot re-enable `kube-proxy` while the built-in Cilium
-network is enabled.
-```
-
-```sh
-juju config k8s kube-proxy-enabled=false
-```
-
-After the change, check that your workloads can still reach their services.
-
 ## Recover from a failed upgrade 
 
 If anything goes wrong during the upgrade, the Juju application will surface 
@@ -353,6 +311,3 @@ juju debug-log --include=k8s-worker
 [juju-docs]:           https://documentation.ubuntu.com/juju/3.6/howto/manage-models/
 [upstream-notes]:      https://github.com/kubernetes/kubernetes/blob/master/CHANGELOG/CHANGELOG-1.35.md#deprecation
 [version skew policy]: https://kubernetes.io/releases/version-skew-policy/
-[1.36 charm release notes]: /releases/charm/1.36.md
-[Juju's machine base upgrade guidance]: https://documentation.ubuntu.com/juju/3.6/reference/juju-cli/list-of-juju-cli-commands/upgrade-machine/
-[Juju provider upgrade guide]: https://documentation.ubuntu.com/terraform-provider-juju/latest/howto/manage-provider/upgrade-provider-to-v1/
