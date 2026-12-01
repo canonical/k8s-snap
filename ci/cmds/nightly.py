@@ -171,6 +171,14 @@ def backend_ids(runtime_token: str) -> Tuple[str, str]:
     raise ValueError("ACTIONS_RUNTIME_TOKEN has no Actions.Results scope")
 
 
+def _proto_field(message: dict, name: str) -> Any:
+    """Read a protobuf JSON field, sent either by its proto name or in lowerCamelCase."""
+    if name in message:
+        return message[name]
+    first, *rest = name.split("_")
+    return message[first + "".join(part.capitalize() for part in rest)]
+
+
 class ResultsServiceClient:
     """
     Downloads artifacts through the Actions results service, as @actions/artifact does.
@@ -210,15 +218,21 @@ class ResultsServiceClient:
         ).get("artifacts")
         if not listed:
             raise ValueError("artifact not found in the results service")
+        artifact = listed[0]
         signed = self._call(
             "GetSignedArtifactURL",
             {
-                "workflow_run_backend_id": listed[0]["workflow_run_backend_id"],
-                "workflow_job_run_backend_id": listed[0]["workflow_job_run_backend_id"],
-                "name": listed[0]["name"],
+                "workflow_run_backend_id": _proto_field(
+                    artifact, "workflow_run_backend_id"
+                ),
+                "workflow_job_run_backend_id": _proto_field(
+                    artifact, "workflow_job_run_backend_id"
+                ),
+                "name": artifact["name"],
             },
         )
-        with urlopen(signed["signed_url"], timeout=60) as resp:  # nosec B310
+        signed_url = _proto_field(signed, "signed_url")
+        with urlopen(signed_url, timeout=60) as resp:  # nosec B310
             return resp.read()
 
 

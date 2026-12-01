@@ -87,20 +87,72 @@ class AggregateResultsTests(unittest.TestCase):
         self.assertEqual(nightly.aggregate_results([(1, a), (2, b)]), [a, b])
 
 
+def _runtime_token(scp: str) -> str:
+    claims = base64.urlsafe_b64encode(json.dumps({"scp": scp}).encode()).rstrip(b"=")
+    return f"header.{claims.decode()}.sig"
+
+
 class BackendIdsTests(unittest.TestCase):
     def test_reads_results_scope_from_token(self):
-        claims = {"scp": "Actions.GenericRead:x Actions.Results:run-id:job-id"}
-        payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).rstrip(b"=")
-
-        token = f"header.{payload.decode()}.sig"
+        token = _runtime_token("Actions.GenericRead:x Actions.Results:run-id:job-id")
 
         self.assertEqual(nightly.backend_ids(token), ("run-id", "job-id"))
 
     def test_rejects_token_without_results_scope(self):
-        payload = base64.urlsafe_b64encode(b'{"scp": "Actions.GenericRead:x"}')
-
         with self.assertRaises(ValueError):
-            nightly.backend_ids(f"header.{payload.decode()}.sig")
+            nightly.backend_ids(_runtime_token("Actions.GenericRead:x"))
+
+
+class ResultsServiceClientTests(unittest.TestCase):
+    def test_download_resolves_signed_url_from_camel_case_responses(self):
+        listed = {
+            "artifacts": [
+                {
+                    "workflowRunBackendId": "art-run",
+                    "workflowJobRunBackendId": "art-job",
+                    "databaseId": "42",
+                    "name": "result-x",
+                }
+            ]
+        }
+        blob = MagicMock()
+        blob.__enter__.return_value = io.BytesIO(b"zip-bytes")
+        responses = [
+            _json_response(listed),
+            _json_response({"signedUrl": "https://blob/x?sig=s"}),
+            blob,
+        ]
+        client = nightly.ResultsServiceClient(
+            "https://results.example/path", _runtime_token("Actions.Results:run:job")
+        )
+
+        with patch.object(nightly, "urlopen", side_effect=responses) as m:
+            data = client.download(42)
+
+        self.assertEqual(data, b"zip-bytes")
+        list_req, signed_req = m.call_args_list[0].args[0], m.call_args_list[1].args[0]
+        self.assertEqual(
+            list_req.full_url,
+            "https://results.example/twirp/github.actions.results.api.v1."
+            "ArtifactService/ListArtifacts",
+        )
+        self.assertEqual(
+            json.loads(list_req.data),
+            {
+                "workflow_run_backend_id": "run",
+                "workflow_job_run_backend_id": "job",
+                "id_filter": "42",
+            },
+        )
+        self.assertEqual(
+            json.loads(signed_req.data),
+            {
+                "workflow_run_backend_id": "art-run",
+                "workflow_job_run_backend_id": "art-job",
+                "name": "result-x",
+            },
+        )
+        self.assertEqual(m.call_args_list[2].args[0], "https://blob/x?sig=s")
 
 
 class ListRunArtifactsTests(unittest.TestCase):
