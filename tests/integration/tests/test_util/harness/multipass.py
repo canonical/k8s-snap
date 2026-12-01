@@ -156,6 +156,12 @@ class MultipassHarness(Harness):
             stubbornly(retries=5, delay_s=10).on(instance).exec(
                 ["snap", "refresh", "snapd"], timeout=60 * 5
             )
+            if os.getenv("TEST_TRACE_CAPS"):
+                trace_dir = Path(__file__).resolve().parents[3] / "trace"
+                self.send_file(instance_id, str(trace_dir / "trace-caps.sh"), "/home/ubuntu/trace-caps.sh")
+                self.exec(instance_id, ["sh", "/home/ubuntu/trace-caps.sh"])
+                self.send_file(instance_id, str(trace_dir / "dump.sh"), "/home/ubuntu/dump.sh")
+                self.send_file(instance_id, str(trace_dir / "pipe-pages.py"), "/home/ubuntu/pipe-pages.py")
         if network_type in ("IPv6", "dualstack"):
             LOG.debug("Enabling IPv6 support in instance %s", instance_id)
             try:

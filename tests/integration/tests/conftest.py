@@ -1,6 +1,7 @@
 #
 # Copyright 2026 Canonical, Ltd.
 #
+import os
 import logging
 from pathlib import Path
 from typing import Generator, List, Optional, Union
@@ -356,6 +357,16 @@ def instances(
         finally:
             if strict:
                 denials += util.collect_instance_apparmor_denials(instance)
+            if os.getenv("TEST_TRACE_CAPS"):
+                instance.exec(["sh", "/home/ubuntu/dump.sh"], check=False)
+                dump_dir = Path(config.INSPECTION_REPORTS_DIR or "/tmp") / instance.id
+                dump_dir.mkdir(parents=True, exist_ok=True)
+                for f in ("trace.txt", "kern.txt", "pipes.txt"):
+                    try:
+                        out = instance.exec(["cat", f"/home/ubuntu/{f}"], capture_output=True)
+                        (dump_dir / f).write_bytes(out.stdout)
+                    except Exception as e:
+                        LOG.warning("trace pull failed: %s", e)
             instance.delete()
 
     # A failed test already reports its own error; only check denials of passing tests.
