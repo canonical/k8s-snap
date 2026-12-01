@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"slices"
 	"strings"
 	"time"
 
@@ -84,53 +83,36 @@ func (a *App) performPostUpgrade(ctx context.Context, s state.State) error {
 		return fmt.Errorf("failed to get Kubernetes client: %w", err)
 	}
 
-	upgrade, err := k8sClient.GetInProgressUpgrade(ctx)
+	rev, err := a.snap.Revision(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to get revision: %w", err)
+	}
+
+	k8sVersion, err := a.snap.NodeKubernetesVersion(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to get kubernetes version: %w", err)
+	}
+
+	// TODO(ben): Add more metadata to the upgrade.
+	// e.g. initial revision, target revision, name of the node that started the upgrade, etc.
+	versionData := version.Info{Revision: rev, KubernetesVersion: k8sVersion}
+	upgradeName := upgradepkg.GetName(versionData)
+
+	inProgress, err := k8sClient.GetInProgressUpgrade(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to check for in-progress upgrade: %w", err)
 	}
-
-	if upgrade == nil {
-		log.Info("No upgrade is in progress - creating a new one.")
-		rev, err := a.snap.Revision(ctx)
-		if err != nil {
-			return fmt.Errorf("failed to get revision: %w", err)
+	if inProgress != nil {
+		if inProgress.Name != upgradeName {
+			log.Info("Joining in-progress upgrade for another version.", "upgrade", inProgress.Name, "phase", inProgress.Status.Phase, "nodeUpgrade", upgradeName)
 		}
-
-		k8sVersion, err := a.snap.NodeKubernetesVersion(ctx)
-		if err != nil {
-			return fmt.Errorf("failed to get kubernetes version: %w", err)
-		}
-
-		// TODO(ben): Add more metadata to the upgrade.
-		// e.g. initial revision, target revision, name of the node that started the upgrade, etc.
-		versionData := version.Info{Revision: rev, KubernetesVersion: k8sVersion}
-		upgrade = upgradesv1alpha.NewUpgrade(upgradepkg.GetName(versionData))
-		if err := k8sClient.Create(ctx, upgrade); err != nil {
-			return fmt.Errorf("failed to create upgrade: %w", err)
-		}
-		log.Info("Created new upgrade CR.", "upgrade", *upgrade)
-	} else {
-		log.Info("Upgrade in progress.", "upgrade", upgrade.Name, "phase", upgrade.Status.Phase)
+		upgradeName = inProgress.Name
 	}
 
-	log.Info("Marking node as upgraded.", "node", s.Name())
-
-	upgradedNodes := upgrade.Status.UpgradedNodes
-	if !slices.Contains(upgradedNodes, s.Name()) {
-		upgradedNodes = append(upgradedNodes, s.Name())
-	}
-
-	status := upgradesv1alpha.UpgradeStatus{
-		UpgradedNodes: upgradedNodes,
-		Phase:         upgradesv1alpha.UpgradePhaseNodeUpgrade,
-		Strategy:      upgradesv1alpha.UpgradeStrategyInPlace,
-	}
-
-	if err := k8sClient.PatchUpgradeStatus(ctx, upgrade, status); err != nil {
+	log.Info("Marking node as upgraded.", "upgrade", upgradeName, "node", s.Name())
+	if err := k8sClient.MarkNodeUpgraded(ctx, upgradeName, s.Name(), upgradesv1alpha.UpgradeStrategyInPlace); err != nil {
 		return fmt.Errorf("failed to mark node as upgraded: %w", err)
 	}
-
-	log.Info("Marked node as upgraded.", "status", upgrade.Status)
 
 	return nil
 }
