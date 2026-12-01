@@ -53,30 +53,25 @@ opt-in.
 Before opting in, make sure Cilium manages the cluster-facing,
 LoadBalancer/VIP and default-route interfaces.
 
-Find the interface that carries the default route:
-
-```
-ip route show default
-```
-
-If the `k8sd/v1alpha1/cilium/devices` annotation is set, update it so it
-includes all of these interfaces. The following example sets the annotation
-using an explicit list; wildcards such as `eth+` are also supported:
-
-```
-sudo k8s set annotations="k8sd/v1alpha1/cilium/devices=eth0,eth1,eth2"
-```
-
-If the annotation is not set, Cilium auto-detects the devices. Confirm that the
-interfaces above were detected by checking the `Devices:` line in the Cilium
-agent status:
+Check which devices Cilium currently manages. The `Devices:` line in the
+Cilium agent status lists them, whether they come from the
+`k8sd/v1alpha1/cilium/devices` annotation or from auto-detection:
 
 ```
 sudo k8s kubectl -n kube-system exec ds/cilium -- cilium-dbg status | grep Devices
 ```
 
-If an interface is missing, for example a bridge or bond device that
-auto-detection ignores, set the annotation to list all required interfaces.
+The default-route interface (shown by `ip route show default`), plus your
+cluster-facing and LoadBalancer/VIP interfaces, must appear in that list. If
+one is missing, for example a bridge or bond device that auto-detection
+ignores, set the `k8sd/v1alpha1/cilium/devices` annotation. When set, the
+annotation replaces auto-detection, so list all required interfaces, including
+those Cilium already manages. The following example uses an explicit list;
+wildcards such as `eth+` are also supported:
+
+```
+sudo k8s set annotations="k8sd/v1alpha1/cilium/devices=eth0,eth1,eth2"
+```
 
 #### Switch to the replacement
 
@@ -95,12 +90,10 @@ sudo k8s status
 sudo snap services k8s
 ```
 
-```{note}
+```{warning}
 This changes how service traffic is routed on every node. Roll it out during a
 maintenance window and validate your workloads afterwards.
-```
 
-```{warning}
 Disabling `kube-proxy` on 1.36 is not reversible while the network feature is
 enabled. If you try to set `network.kube-proxy-enabled` back to `true`, it will
 be rejected as long as the default Cilium network is in use.
