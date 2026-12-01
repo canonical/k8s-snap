@@ -15,6 +15,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/errors"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -134,19 +136,16 @@ func (c *Controller) reconcileStatusNodeUpgrade(ctx context.Context, upgrade *up
 	log := c.logger.WithValues("upgrade", upgrade.Name, "step", "node-upgrade")
 	log.Info("Checking if all nodes have been upgraded.")
 
-	allNodesUpgraded, err := c.allNodesUpgraded(ctx, upgrade.Status.UpgradedNodes)
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to check if all nodes have been upgraded: %w", err)
-	} else if !allNodesUpgraded {
-		return ctrl.Result{}, nil
+	allNodesUpgraded := func(u *upgradesv1alpha.Upgrade) (bool, error) {
+		return c.allNodesUpgraded(ctx, u.Status.UpgradedNodes)
 	}
-
-	log.Info("All nodes have been upgraded.")
-
-	if err := c.transitionTo(ctx, upgrade, upgradesv1alpha.UpgradePhaseFeatureUpgrade); err != nil {
+	transitioned, err := c.transitionTo(ctx, upgrade, upgradesv1alpha.UpgradePhaseNodeUpgrade, upgradesv1alpha.UpgradePhaseFeatureUpgrade, allNodesUpgraded)
+	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to transition to %q phase: %w", upgradesv1alpha.UpgradePhaseFeatureUpgrade, err)
 	}
-
+	if !transitioned {
+		return ctrl.Result{}, nil
+	}
 	log.Info(fmt.Sprintf("Transitioned to %q phase.", upgradesv1alpha.UpgradePhaseFeatureUpgrade))
 	return ctrl.Result{}, nil
 }
@@ -169,8 +168,12 @@ func (c *Controller) reconcileStatusFeatureUpgrade(ctx context.Context, upgrade 
 	}
 
 	log.Info("All feature have reconciled. Transitioning to completed phase.")
-	if err := c.transitionTo(ctx, upgrade, upgradesv1alpha.UpgradePhaseCompleted); err != nil {
+	transitioned, err := c.transitionTo(ctx, upgrade, upgradesv1alpha.UpgradePhaseFeatureUpgrade, upgradesv1alpha.UpgradePhaseCompleted, nil)
+	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to transition to %q phase: %w", upgradesv1alpha.UpgradePhaseCompleted, err)
+	}
+	if !transitioned {
+		return ctrl.Result{}, nil
 	}
 
 	log.Info(fmt.Sprintf("Transitioned to %q phase.", upgradesv1alpha.UpgradePhaseCompleted))
@@ -231,29 +234,56 @@ func (c *Controller) waitForFeatureReconciliations(ctx context.Context, log logr
 	return nil
 }
 
-func (c *Controller) transitionTo(ctx context.Context, upgrade *upgradesv1alpha.Upgrade, phase upgradesv1alpha.UpgradePhase) error {
-	p := ctrlclient.MergeFrom(upgrade.DeepCopy())
-	upgrade.Status.Phase = phase
-	if err := c.client.Status().Patch(ctx, upgrade, p); err != nil {
-		return fmt.Errorf("failed to patch: %w", err)
-	}
-	return nil
+// conflictBackoff gives the cached client time to observe the latest upgrade before giving up.
+var conflictBackoff = wait.Backoff{Steps: 8, Duration: 20 * time.Millisecond, Factor: 2, Jitter: 0.1}
+
+// transitionTo moves the upgrade from one phase to another if it is still in the from phase and,
+// when ready is set, ready holds for its latest status. It returns whether the phase changed.
+func (c *Controller) transitionTo(ctx context.Context, upgrade *upgradesv1alpha.Upgrade, from, to upgradesv1alpha.UpgradePhase, ready func(*upgradesv1alpha.Upgrade) (bool, error)) (bool, error) {
+	transitioned := false
+	err := retry.RetryOnConflict(conflictBackoff, func() error {
+		if err := c.client.Get(ctx, ctrlclient.ObjectKey{Name: upgrade.Name}, upgrade); err != nil {
+			return fmt.Errorf("failed to get upgrade: %w", err)
+		}
+		if upgrade.Status.Phase != from {
+			c.logger.Info("Upgrade left phase, skipping transition.", "upgrade", upgrade.Name, "from", from, "phase", upgrade.Status.Phase)
+			return nil
+		}
+		if ready != nil {
+			if ok, err := ready(upgrade); err != nil || !ok {
+				return err
+			}
+		}
+		p := ctrlclient.MergeFromWithOptions(upgrade.DeepCopy(), ctrlclient.MergeFromWithOptimisticLock{})
+		upgrade.Status.Phase = to
+		if err := c.client.Status().Patch(ctx, upgrade, p); err != nil {
+			return err
+		}
+		transitioned = true
+		return nil
+	})
+	return transitioned, err
 }
 
 // addToUpgradedNodes adds the given node to the list of upgraded nodes in the upgrade resource.
 func (c *Controller) addToUpgradedNodes(ctx context.Context, upgrade *upgradesv1alpha.Upgrade, node *corev1.Node) error {
-	var p ctrlclient.Patch
-	if !slices.Contains(upgrade.Status.UpgradedNodes, node.Name) {
-		p = ctrlclient.MergeFrom(upgrade.DeepCopy())
+	log := c.logger.WithValues("node", node.Name, "upgrade", upgrade.Name)
+	return retry.RetryOnConflict(conflictBackoff, func() error {
+		if err := c.client.Get(ctx, ctrlclient.ObjectKey{Name: upgrade.Name}, upgrade); err != nil {
+			return fmt.Errorf("failed to get upgrade: %w", err)
+		}
+		if upgrade.Status.Phase != upgradesv1alpha.UpgradePhaseNodeUpgrade {
+			log.Info("Upgrade left NodeUpgrade phase, skipping.", "phase", upgrade.Status.Phase)
+			return nil
+		}
+		if slices.Contains(upgrade.Status.UpgradedNodes, node.Name) {
+			log.Info("Node already in upgraded nodes list, skipping.")
+			return nil
+		}
+		p := ctrlclient.MergeFromWithOptions(upgrade.DeepCopy(), ctrlclient.MergeFromWithOptimisticLock{})
 		upgrade.Status.UpgradedNodes = append(upgrade.Status.UpgradedNodes, node.Name)
-	} else {
-		c.logger.WithValues("node", node.Name, "upgrade", upgrade.Name).Info("Node already in upgraded nodes list, skipping.")
-		return nil
-	}
-	if err := c.client.Status().Patch(ctx, upgrade, p); err != nil {
-		return fmt.Errorf("failed to patch: %w", err)
-	}
-	return nil
+		return c.client.Status().Patch(ctx, upgrade, p)
+	})
 }
 
 func (c *Controller) triggerFeature(name types.FeatureName) error {
