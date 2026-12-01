@@ -32,3 +32,4 @@ sphinx-structured-toc
 
 # Vale dependencies
 vale~=3.13
+
