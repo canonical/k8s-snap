@@ -16,7 +16,7 @@ import (
 )
 
 // MarkNodeUpgraded adds nodeName to the named upgrade, creating it if needed, and sets it to NodeUpgrade.
-// A finished upgrade restarts from the nodes that already run its version, unless that is every node.
+// Active upgrades keep their strategy and recorded nodes; finished ones restart unless every node runs them.
 func (c *Client) MarkNodeUpgraded(ctx context.Context, name, nodeName string, strategy upgradesv1alpha.UpgradeStrategy) error {
 	log := log.FromContext(ctx).WithValues("upgrade", name, "node", nodeName)
 
@@ -31,8 +31,16 @@ func (c *Client) MarkNodeUpgraded(ctx context.Context, name, nodeName string, st
 		}
 
 		upgradedNodes := upgrade.Status.UpgradedNodes
+		effectiveStrategy := strategy
 		switch upgrade.Status.Phase {
 		case upgradesv1alpha.UpgradePhaseNodeUpgrade, upgradesv1alpha.UpgradePhaseFeatureUpgrade:
+			if slices.Contains(upgradedNodes, nodeName) {
+				log.Info("Node already marked as upgraded, nothing to do.")
+				return nil
+			}
+			if upgrade.Status.Strategy != "" {
+				effectiveStrategy = upgrade.Status.Strategy
+			}
 		case "", upgradesv1alpha.UpgradePhaseCompleted, upgradesv1alpha.UpgradePhaseFailed:
 			onVersion, allOnVersion, err := c.nodesOnUpgradeVersion(ctx, name, nodeName)
 			if err != nil {
@@ -56,7 +64,7 @@ func (c *Client) MarkNodeUpgraded(ctx context.Context, name, nodeName string, st
 		upgrade.Status = upgradesv1alpha.UpgradeStatus{
 			UpgradedNodes: upgradedNodes,
 			Phase:         upgradesv1alpha.UpgradePhaseNodeUpgrade,
-			Strategy:      strategy,
+			Strategy:      effectiveStrategy,
 		}
 		return c.Status().Patch(ctx, upgrade, p)
 	})

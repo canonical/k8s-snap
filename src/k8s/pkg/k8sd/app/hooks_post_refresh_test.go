@@ -85,16 +85,17 @@ func TestPerformPostUpgrade(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{Name: otherName},
 			Status: upgradesv1alpha.UpgradeStatus{
 				Phase:         upgradesv1alpha.UpgradePhaseFeatureUpgrade,
-				Strategy:      upgradesv1alpha.UpgradeStrategyInPlace,
-				UpgradedNodes: []string{"node1", "node2", "node3"},
+				Strategy:      upgradesv1alpha.UpgradeStrategyRollingUpgrade,
+				UpgradedNodes: []string{"node1", "node2"},
 			},
 		})
 
-		g.Expect(app.performPostUpgrade(ctx, &mockStateForUpgradeTest{name: "node1"})).To(Succeed())
+		g.Expect(app.performPostUpgrade(ctx, &mockStateForUpgradeTest{name: "node3"})).To(Succeed())
 
 		var upgrade upgradesv1alpha.Upgrade
 		g.Expect(fakeClient.Get(ctx, ctrlclient.ObjectKey{Name: otherName}, &upgrade)).To(Succeed())
 		g.Expect(upgrade.Status.Phase).To(Equal(upgradesv1alpha.UpgradePhaseNodeUpgrade))
+		g.Expect(upgrade.Status.Strategy).To(Equal(upgradesv1alpha.UpgradeStrategyRollingUpgrade))
 		g.Expect(upgrade.Status.UpgradedNodes).To(ConsistOf("node1", "node2", "node3"))
 
 		err := fakeClient.Get(ctx, ctrlclient.ObjectKey{Name: upgradeName}, &upgradesv1alpha.Upgrade{})

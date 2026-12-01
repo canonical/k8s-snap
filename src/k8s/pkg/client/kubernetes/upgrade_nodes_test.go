@@ -121,18 +121,33 @@ func TestMarkNodeUpgraded(t *testing.T) {
 			},
 		},
 		{
-			name: "JoinsUpgradeInFeatureUpgradePhase",
+			name: "JoinsUpgradeInFeatureUpgradePhaseKeepingStrategy",
 			existing: upgradeWith(upgradesv1alpha.UpgradeStatus{
 				Phase:         upgradesv1alpha.UpgradePhaseFeatureUpgrade,
-				Strategy:      upgradesv1alpha.UpgradeStrategyInPlace,
+				Strategy:      upgradesv1alpha.UpgradeStrategyRollingUpgrade,
 				UpgradedNodes: []string{"node1", "node2"},
 			}),
 			nodes: []*corev1.Node{node("node1", target), node("node2", target), node("node3", other)},
 			node:  "node3",
 			expected: upgradesv1alpha.UpgradeStatus{
 				Phase:         upgradesv1alpha.UpgradePhaseNodeUpgrade,
-				Strategy:      upgradesv1alpha.UpgradeStrategyInPlace,
+				Strategy:      upgradesv1alpha.UpgradeStrategyRollingUpgrade,
 				UpgradedNodes: []string{"node1", "node2", "node3"},
+			},
+		},
+		{
+			name: "KeepsFeatureUpgradeWhenNodeAlreadyRecorded",
+			existing: upgradeWith(upgradesv1alpha.UpgradeStatus{
+				Phase:         upgradesv1alpha.UpgradePhaseFeatureUpgrade,
+				Strategy:      upgradesv1alpha.UpgradeStrategyRollingUpgrade,
+				UpgradedNodes: []string{"node1", "node2"},
+			}),
+			nodes: []*corev1.Node{node("node1", target), node("node2", target)},
+			node:  "node2",
+			expected: upgradesv1alpha.UpgradeStatus{
+				Phase:         upgradesv1alpha.UpgradePhaseFeatureUpgrade,
+				Strategy:      upgradesv1alpha.UpgradeStrategyRollingUpgrade,
+				UpgradedNodes: []string{"node1", "node2"},
 			},
 		},
 	} {
