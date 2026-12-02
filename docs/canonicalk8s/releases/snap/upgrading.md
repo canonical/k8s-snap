@@ -6,6 +6,8 @@ myst:
 
 # Upgrade notes
 
+This page contains version-specific upgrade steps and compatibility changes between releases of the {{product}} snap. For general upgrade steps, see the [how to upgrade guide](/snap/howto/upgrades.md).
+
 ## Upgrade 1.35 to 1.36
 
 ### Datastore upgrade considerations
