@@ -11,6 +11,7 @@ CONFORMANCE = "conformance_tests"
 PERFORMANCE = "performance"
 PROMOTE_CANDIDATE = "beta_to_candidate"
 PROMOTE_STABLE = "candidate_to_stable"
+KU6946 = "ku6946"
 
 # Each test needs to be tagged with at least one of the following tags.
 # This is enforced by conftest.
@@ -23,6 +24,7 @@ TEST_TAGS = [
     GPU,
     PROMOTE_CANDIDATE,
     PROMOTE_STABLE,
+    KU6946,
 ]
 
 # Those tags can be used for a convenient way to run multiple test levels.

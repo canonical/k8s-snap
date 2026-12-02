@@ -1,0 +1,66 @@
+package_update: true
+package_upgrade: true
+packages:
+  - ubuntu-advantage-tools
+snap:
+  commands:
+    00: 'snap install core22 --channel=fips-updates/stable'
+runcmd:
+  - |
+    exec >> /var/log/ku6946-fips-setup.log 2>&1
+    echo "Starting Noble FIPS setup"
+    cp /etc/ubuntu-advantage/uaclient.conf /etc/ubuntu-advantage/uaclient.conf.bak
+    sed -i 's|https://contracts.canonical.com|https://contracts.staging.canonical.com|' /etc/ubuntu-advantage/uaclient.conf
+    if ! grep -q 'contracts.staging.canonical.com' /etc/ubuntu-advantage/uaclient.conf; then
+      printf '\ncontract_url: https://contracts.staging.canonical.com\n' >> /etc/ubuntu-advantage/uaclient.conf
+    fi
+    if ! pro attach "$TEST_UBUNTU_PRO_TOKEN" --no-auto-enable; then
+      echo "Staging Pro attach failed; retrying against production contracts"
+      cp /etc/ubuntu-advantage/uaclient.conf.bak /etc/ubuntu-advantage/uaclient.conf
+      pro attach "$TEST_UBUNTU_PRO_TOKEN" --no-auto-enable || true
+    fi
+    pro enable fips-updates --assume-yes || pro enable fips --assume-yes || pro enable fips-preview --assume-yes || true
+    if ! dpkg -s ubuntu-fips >/dev/null 2>&1; then
+      echo "Falling back to fips-under-certification PPA on Noble"
+      cat <<'EOF' > /etc/apt/sources.list.d/fips.sources
+    Types: deb deb-src
+    URIs: https://private-ppa.launchpadcontent.net/fips-cc-stig/fips-under-certification/ubuntu
+    Suites: noble
+    Components: main
+    Architectures: amd64
+    Signed-By: /usr/share/keyrings/fips-under-certification.gpg
+    EOF
+      sed -i 's/^    //' /etc/apt/sources.list.d/fips.sources
+      cat <<'EOF' > /etc/apt/preferences.d/ubuntu-fips
+    Package: *
+    Pin: origin private-ppa.launchpadcontent.net
+    Pin-Priority: 1001
+    EOF
+      sed -i 's/^    //' /etc/apt/preferences.d/ubuntu-fips
+      printf 'machine private-ppa.launchpadcontent.net\nlogin k8s-team-ci\npassword %s\n' "$TEST_LAUNCHPAD_K8S_CI_BOT_PASSWORD" > /etc/apt/auth.conf.d/launchpad.conf
+      chmod 0600 /etc/apt/auth.conf.d/launchpad.conf
+      export GNUPGHOME=/root/.gnupg
+      mkdir -p -m 0700 /root/.gnupg
+      gpg --batch --keyserver keyserver.ubuntu.com --recv-keys 185BA77D9DB344C3
+      gpg --batch --export 185BA77D9DB344C3 > /usr/share/keyrings/fips-under-certification.gpg
+      apt-get update
+      DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades ubuntu-fips openssh-server
+    fi
+    if ! grep -rqs 'fips=1' /etc/default/grub /etc/default/grub.d/; then
+      printf 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT fips=1"\n' > /etc/default/grub.d/99-fips.cfg
+    fi
+    update-grub
+    dpkg -l | grep -iE 'fips|linux-image' || true
+    grep -rn 'fips' /etc/default/grub /etc/default/grub.d/ || true
+  - |
+    tee /etc/sysctl.d/99-kubelet.conf <<'EOF'
+    vm.overcommit_memory=1
+    vm.panic_on_oom=0
+    kernel.keys.root_maxbytes=25000000
+    kernel.keys.root_maxkeys=1000000
+    kernel.panic=10
+    kernel.panic_on_oops=1
+    EOF
+    sed -i '/^net.ipv4.ip_forward/d' /etc/sysctl.conf && echo 'net.ipv4.ip_forward=1' >> /etc/sysctl.conf
+    sysctl --system
+  - reboot && sleep 60
