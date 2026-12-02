@@ -283,7 +283,6 @@ def _verify_cilium_healthy(instance: harness.Instance, log_envoy: bool = False) 
                 "--version",
             ],
             capture_output=True,
-            check=False,
             text=True,
         )
         LOG.info(
@@ -291,32 +290,28 @@ def _verify_cilium_healthy(instance: harness.Instance, log_envoy: bool = False) 
             (envoy_ver.stdout or envoy_ver.stderr or "").strip(),
         )
 
-        for ossl_bin in ("openssl", "/usr/lib/cilium-envoy/openssl/bin/openssl"):
-            prov = instance.exec(
-                [
-                    "k8s",
-                    "kubectl",
-                    "exec",
-                    "-n",
-                    "kube-system",
-                    agent_pod_name,
-                    "-c",
-                    "cilium-agent",
-                    "--",
-                    ossl_bin,
-                    "list",
-                    "-providers",
-                ],
-                capture_output=True,
-                check=False,
-                text=True,
-            )
-            if prov.returncode == 0:
-                LOG.info(
-                    "[KU-6946] POD %s providers:\n%s",
-                    ossl_bin,
-                    (prov.stdout or "").strip(),
-                )
+        prov = instance.exec(
+            [
+                "k8s",
+                "kubectl",
+                "exec",
+                "-n",
+                "kube-system",
+                agent_pod_name,
+                "-c",
+                "cilium-agent",
+                "--",
+                "openssl",
+                "list",
+                "-providers",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        LOG.info(
+            "[KU-6946] POD openssl providers:\n%s",
+            (prov.stdout or "").strip(),
+        )
 
 
 def _wait_for_gateway_ip(instance: harness.Instance, gateway_name: str) -> str:
