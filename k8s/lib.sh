@@ -302,34 +302,78 @@ k8s::common::validate_env() {
   done
 }
 
-# Read a line-based service argument file into an array, expanding $VAR/${VAR} references
-# Example: 'k8s::common::read_args_file "${SNAP_COMMON}/args/kubelet" args'
-k8s::common::read_args_file() {
-  local file="$1"
-  local -n _k8s_read_args_file_out="$2"
-  _k8s_read_args_file_out=()
-
-  [[ -f "$file" ]] || return 0
-
-  local -a raw_lines=()
-  mapfile -t raw_lines < <(grep -vE '^[[:space:]]*($|#)' "$file")
-
-  local line remainder expanded
-  for line in "${raw_lines[@]}"; do
-    line="${line#"${line%%[![:space:]]*}"}"
-    line="${line%"${line##*[![:space:]]}"}"
-    expanded=""
-    remainder="$line"
-    while [[ "$remainder" =~ ^([^$]*)\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?(.*)$ ]]; do
-      expanded+="${BASH_REMATCH[1]}${!BASH_REMATCH[2]:-}"
-      remainder="${BASH_REMATCH[3]}"
-    done
-    line="${expanded}${remainder}"
-    if [[ "$line" =~ ^([^=]+=)\"(.*)\"$ || "$line" =~ ^([^=]+=)\'(.*)\'$ ]]; then
-      line="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+# Print a service argument file with unquoted shell operators (<>|&;()) escaped, so that
+# evaluating it as an array literal keeps them as literal argument text
+# Example: 'declare -a args="($(k8s::common::escape_args_file "${SNAP_COMMON}/args/kubelet"))"'
+k8s::common::escape_args_file() {
+  local LC_ALL=C content escaped="" c quote="" word_start=1 i j depth open close comment
+  content="$(<"$1")"
+  for (( i = 0; i < ${#content}; i++ )); do
+    c="${content:i:1}"
+    if [[ "$quote" == "'" ]]; then
+      [[ "$c" == "'" ]] && quote=""
+      escaped+="$c"
+      continue
     fi
-    _k8s_read_args_file_out+=("$line")
+    if [[ "$c" == "\\" ]]; then
+      escaped+="${content:i:2}"
+      i=$(( i + 1 ))
+      word_start=0
+      continue
+    fi
+    if [[ "$c" == '`' || ( "$c" == '$' && "${content:i+1:1}" == [\({] ) ||
+          ( -z "$quote" && "$c" == [\<\>] && "${content:i+1:1}" == "(" ) ]]; then
+      if [[ "$c" == '`' ]]; then
+        open="" close='`' depth=1 j=$(( i + 1 ))
+      else
+        open="${content:i+1:1}" depth=0 j=$(( i + 1 ))
+        [[ "$open" == "(" ]] && close=")" || close="}"
+      fi
+      while (( j < ${#content} )); do
+        if [[ "${content:j:1}" == "\\" ]]; then
+          j=$(( j + 2 ))
+          continue
+        fi
+        if [[ -n "$open" && "${content:j:1}" == "$open" ]]; then
+          depth=$(( depth + 1 ))
+        elif [[ "${content:j:1}" == "$close" ]]; then
+          depth=$(( depth - 1 ))
+          (( depth == 0 )) && break
+        fi
+        j=$(( j + 1 ))
+      done
+      escaped+="${content:i:j-i+1}"
+      i=$j
+      word_start=0
+      continue
+    fi
+    if [[ "$quote" == '"' ]]; then
+      [[ "$c" == '"' ]] && quote=""
+      escaped+="$c"
+      continue
+    fi
+    case "$c" in
+      "'" | '"')
+        quote="$c"
+        ;;
+      '#')
+        if (( word_start )); then
+          comment="${content:i}"
+          comment="${comment%%$'\n'*}"
+          escaped+="$comment"
+          i=$(( i + ${#comment} - 1 ))
+          continue
+        fi
+        ;;
+      '<' | '>' | '|' | '&' | ';' | '(' | ')')
+        escaped+="\\"
+        ;;
+    esac
+    escaped+="$c"
+    [[ "$c" == [[:space:]] ]] && word_start=1 || word_start=0
   done
+
+  printf '%s' "$escaped"
 }
 
 # Execute a "$SNAP/bin/$service" with arguments from "$SNAP_DATA/args/$service" and optional additional args
@@ -342,9 +386,11 @@ k8s::common::execute() {
   k8s::common::setup_env
 
   declare -a args=()
-  declare -a file_args=()
-  k8s::common::read_args_file "${SNAP_COMMON}/args/${service_name}" file_args
-  args+=("${file_args[@]}")
+
+  if [[ -f "${SNAP_COMMON}/args/${service_name}" ]]; then
+    declare -a file_args="($(k8s::common::escape_args_file "${SNAP_COMMON}/args/${service_name}"))"
+    args+=("${file_args[@]}")
+  fi
 
   args+=("$@")
 
