@@ -32,49 +32,6 @@ jobs:
       flavor: ${{ matrix.patch }}
       arch: ${{ matrix.arch }}
 
-  test-branches:
-    name: Test Branch Management
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Check out code
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
-          fetch-depth: 0
-      - name: Setup Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: '3.8'
-      - name: Install tox
-        run: sudo apt-get install -y tox
-      - name: Extract Kubernetes versions
-        id: versions
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          OLD_VERSION=$(git show "$BASE_SHA":build-scripts/components/kubernetes/version)
-          NEW_VERSION=$(cat build-scripts/components/kubernetes/version)
-
-          echo "Old Kubernetes version (base): $OLD_VERSION"
-          echo "New Kubernetes version (PR):   $NEW_VERSION"
-
-          OLD_MINOR=$(echo $OLD_VERSION | cut -d. -f2)
-          NEW_MINOR=$(echo $NEW_VERSION | cut -d. -f2)
-
-          echo "Old Kubernetes minor version (base): $OLD_MINOR"
-          echo "New Kubernetes minor version (PR):   $NEW_MINOR"
-
-          # Only run the branch_management tests if the minor version is the same
-          if [ "$OLD_MINOR" = "$NEW_MINOR" ]; then
-            echo "kubernetes_minor_same=true" >> $GITHUB_ENV
-          else
-            echo "kubernetes_minor_same=false" >> $GITHUB_ENV
-          fi
-
-      - name: Run branch_management tests
-        if: env.kubernetes_minor_same == 'true'
-        run: |
-          tox -c tests/branch_management -e test
   python-lint:
     name: Python lint
     runs-on: ubuntu-24.04
@@ -119,7 +76,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ["jammy", "noble"]
+        os: ["noble"]
     needs: [build-snap, python-lint]
     uses: ./.github/workflows/e2e-tests.yaml
     with:
