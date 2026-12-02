@@ -71,7 +71,7 @@ v1alpha annotations are experimental and subject to change or removal in future 
 |                 |                                                                                                                                                                        |
 |-----------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | **Values**      | string                                                                                                                                                                 |
-| **Description** | List of devices facing cluster/external network (used for BPF NodePort, BPF masquerading and host firewall); supports `+` as wildcard in device name, e.g. `eth+,ens+` |
+| **Description** | List of devices facing cluster/external network (used for BPF NodePort, BPF masquerading and host firewall); supports `+` as wildcard in device name, e.g. `eth+,ens+`. When set, this list replaces auto-detection, so make sure it includes every interface Cilium needs to manage, such as the cluster-facing, LoadBalancer/VIP and default-route interfaces. |
 
 ## `k8sd/v1alpha1/cilium/direct-routing-device`
 
