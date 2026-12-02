@@ -81,5 +81,5 @@ Thinking about using {{product}} for your next project? [Get in touch!]
 [Juju]: https://juju.is
 [Diátaxis framework]: https://diataxis.fr/
 [Canonical Kubernetes Slack]: https://kubernetes.slack.com/archives/CG1V2CAMB
-[Canonical Kubernetes Discourse]: https://discourse.ubuntu.com/c/kubernetes/180
+[Canonical Kubernetes Discourse]: https://discourse.ubuntu.com/c/project/kubernetes/180
 [Get in touch!]: https://ubuntu.com/kubernetes/contact-us
