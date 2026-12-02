@@ -233,7 +233,7 @@ jobs:
             if printf '%s\n' "$changed_files" | grep -qE "^(snap/|k8s/|build-scripts/|tests/)" || echo "$BASE_REF" | grep -q "^release-"; then
               tags="up_to_weekly"
             fi
-            if printf '%s\n' "$changed_files" | grep -qE "^(tests/integration/tests/test_nvidia_gpu_operator\.py$|tests/integration/templates/(bootstrap-gpu|cuda-vectoradd-nvidia-gpu-test-pod)\.yaml$|tests/integration/tests/test_util/harness/bare_metal\.py$|ci/testflinger-jobs/)"; then
+            if printf '%s\n' "$changed_files" | grep -qE "^(tests/integration/(tests|templates)/gpu/|ci/testflinger-jobs/gpu/)"; then
               run_gpu="true"
             fi
           else

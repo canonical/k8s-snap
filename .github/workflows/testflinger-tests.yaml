@@ -71,7 +71,7 @@ jobs:
         timeout-minutes: 75
         with:
           poll: true
-          job-path: ci/testflinger-jobs/gpu-operator-test-${{ inputs.arch }}.yaml
+          job-path: ci/testflinger-jobs/gpu/gpu-operator-test-${{ inputs.arch }}.yaml
           attachments-relative-to: .
           client-id: ${{ secrets.TESTFLINGER_USERNAME }}
           secret-key: ${{ secrets.TESTFLINGER_PASSWORD }}
