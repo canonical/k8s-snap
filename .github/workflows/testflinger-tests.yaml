@@ -1,0 +1,97 @@
+name: Run Testflinger GPU tests
+
+permissions:
+  contents: read # for actions/checkout to fetch code
+  actions: read # for gh run download to fetch artifacts
+
+on:
+  workflow_call:
+    inputs:
+      arch:
+        description: Target device architecture (amd64 or arm64).
+        required: true
+        type: string
+      artifact:
+        description: The name of a GH action artifact.
+        required: false
+        default: ""
+        type: string
+      channel:
+        description: k8s snap channel.
+        required: false
+        default: ""
+        type: string
+    secrets:
+      TESTFLINGER_USERNAME:
+        description: Testflinger client ID.
+        required: true
+      TESTFLINGER_PASSWORD:
+        description: Testflinger secret key.
+        required: true
+
+jobs:
+  testflinger:
+    name: Test ${{ inputs.arch }}
+    runs-on: self-hosted-linux-amd64-noble-private-endpoint-small
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Download k8s snap
+        id: download-snap
+        uses: $/.github/actions/download-k8s-snap
+        with:
+          artifact: ${{ inputs.artifact }}
+          channel: ${{ inputs.channel }}
+          arch: ${{ inputs.arch }}
+      - name: Stage snap attachment
+        env:
+          ARCH: ${{ inputs.arch }}
+          SNAP_PATH: ${{ steps.download-snap.outputs.snap-path }}
+          WORKSPACE: ${{ github.workspace }}
+        run: |
+          case "$ARCH" in
+            amd64|arm64) ;;
+            *)
+              echo "Unsupported architecture: $ARCH" >&2
+              exit 1
+              ;;
+          esac
+          target_path="${WORKSPACE}/k8s-${ARCH}.snap"
+          if [[ "$(realpath "$SNAP_PATH")" != "$(realpath -m "$target_path")" ]]; then
+            mv -f "$SNAP_PATH" "$target_path"
+          fi
+      - name: Archive test suite
+        run: |
+          tar czf k8s-test-suite.tar.gz tests/integration/
+      - name: Submit Testflinger Job
+        id: testflinger
+        uses: canonical/testflinger/.github/actions/submit@257ef71c8042a41925d7185d46fc3171ea2112f5 # submit/v1.6.0
+        timeout-minutes: 75
+        with:
+          poll: true
+          job-path: ci/testflinger-jobs/gpu-operator-test-${{ inputs.arch }}.yaml
+          attachments-relative-to: .
+          client-id: ${{ secrets.TESTFLINGER_USERNAME }}
+          secret-key: ${{ secrets.TESTFLINGER_PASSWORD }}
+      # Testflinger uploads ./artifacts from the job whether or not the test passed.
+      - name: Download Testflinger artifacts
+        if: ${{ always() && steps.testflinger.outputs.id != '' }}
+        continue-on-error: true
+        env:
+          TESTFLINGER_CLIENT_ID: ${{ secrets.TESTFLINGER_USERNAME }}
+          TESTFLINGER_SECRET_KEY: ${{ secrets.TESTFLINGER_PASSWORD }}
+          JOB_ID: ${{ steps.testflinger.outputs.id }}
+        run: |
+          mkdir -p testflinger-artifacts
+          testflinger artifacts --filename testflinger-artifacts/artifacts.tgz "$JOB_ID"
+          tar xzf testflinger-artifacts/artifacts.tgz -C testflinger-artifacts
+          rm testflinger-artifacts/artifacts.tgz
+      - name: Upload Testflinger artifacts
+        if: ${{ always() && steps.testflinger.outputs.id != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: testflinger-gpu-${{ inputs.arch }}
+          path: testflinger-artifacts
+          if-no-files-found: warn
