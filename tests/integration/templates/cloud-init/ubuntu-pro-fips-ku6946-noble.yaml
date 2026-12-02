@@ -16,6 +16,7 @@ runcmd:
     exec >> /var/log/ku6946-fips-setup.log 2>&1
     echo "Starting Noble FIPS setup"
     export DEBIAN_FRONTEND=noninteractive
+    snap refresh core22 --channel=fips-updates/stable || snap install core22 --channel=fips-updates/stable
     if ! pro attach "$TEST_UBUNTU_PRO_TOKEN" --no-auto-enable; then
       echo "Production Pro attach failed; retrying against staging contracts"
       cp /etc/ubuntu-advantage/uaclient.conf /etc/ubuntu-advantage/uaclient.conf.bak
@@ -35,11 +36,24 @@ runcmd:
       dpkg -i /tmp/linux-image.deb
       rm -f /tmp/trixie-Packages /tmp/linux-base.deb /tmp/linux-image.deb
     fi
+    if [ ! -f /usr/lib/x86_64-linux-gnu/ossl-modules/fips.so ] && [ -f /snap/core22/current/usr/lib/x86_64-linux-gnu/ossl-modules-3/fips.so ]; then
+      mkdir -p /usr/lib/x86_64-linux-gnu/ossl-modules
+      cp -f /snap/core22/current/usr/lib/x86_64-linux-gnu/ossl-modules-3/fips.so /usr/lib/x86_64-linux-gnu/ossl-modules/fips.so
+    fi
+    cat <<'EOF' > /etc/ssh/sshd_config.d/99-fips.conf
+    KexAlgorithms ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group14-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512
+    Ciphers aes128-gcm@openssh.com,aes256-gcm@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr
+    MACs hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,hmac-sha2-256,hmac-sha2-512
+    HostKeyAlgorithms ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256
+    PubkeyAcceptedAlgorithms ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256
+    EOF
+    sed -i 's/^    //' /etc/ssh/sshd_config.d/99-fips.conf
+    /usr/sbin/sshd -t
     if ! grep -rqs 'fips=1' /etc/default/grub /etc/default/grub.d/; then
       printf 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT fips=1"\n' > /etc/default/grub.d/99-fips.cfg
     fi
     update-grub
-    ls -lh /boot/vmlinuz-* /boot/initrd.img-* || true
+    ls -lh /boot/vmlinuz-* /boot/initrd.img-* /usr/lib/x86_64-linux-gnu/ossl-modules/fips.so || true
     grep -E 'menuentry ' /boot/grub/grub.cfg | head -n 10 || true
   - |
     tee /etc/sysctl.d/99-kubelet.conf <<'EOF'
