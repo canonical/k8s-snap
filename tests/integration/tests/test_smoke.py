@@ -136,13 +136,17 @@ def test_smoke(instances: List[harness.Instance]):
     eviction_hard = "memory.available<100Mi,nodefs.available<1Gi,imagefs.available<1Gi"
     instance.exec(
         [
-            "bash",
-            "-c",
-            f"""
-            sed -i -E '/^--eviction-hard=/d;/^--protect-kernel-defaults=/d' {args_file}
-            printf -- '--eviction-hard={eviction_hard}\\n' >> {args_file}
-            printf -- "--protect-kernel-defaults='false'\\n" >> {args_file}
-            """,
+            "sed",
+            "-i",
+            "-e",
+            "/^--eviction-hard=/d",
+            "-e",
+            "/^--protect-kernel-defaults=/d",
+            "-e",
+            f"$a --eviction-hard={eviction_hard}",
+            "-e",
+            "$a --protect-kernel-defaults='false'",
+            args_file,
         ]
     )
     instance.exec(["snap", "restart", "k8s.kubelet"])
@@ -158,7 +162,7 @@ def test_smoke(instances: List[harness.Instance]):
                 "bash",
                 "-c",
                 "pid=$(systemctl show snap.k8s.kubelet -p MainPID --value); "
-                '[ -n "$pid" ] && [ "$pid" != 0 ] && tr "\\0" "\\n" < "/proc/$pid/cmdline"',
+                "tr '\\0' '\\n' < /proc/$pid/cmdline",
             ],
             capture_output=True,
         )
