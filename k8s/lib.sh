@@ -315,10 +315,15 @@ k8s::common::execute() {
 
   if [[ -f "${SNAP_COMMON}/args/${service_name}" ]]; then
     mapfile -t file_args < <(grep -vE '^[[:space:]]*($|#)' "${SNAP_COMMON}/args/${service_name}")
-    local line
+    local line varname varvalue
     for line in "${file_args[@]}"; do
       line="${line#"${line%%[![:space:]]*}"}"
       line="${line%"${line##*[![:space:]]}"}"
+      while [[ "$line" =~ \$\{?([A-Za-z_][A-Za-z0-9_]*)\}? ]]; do
+        varname="${BASH_REMATCH[1]}"
+        varvalue="${!varname:-}"
+        line="${line/${BASH_REMATCH[0]}/$varvalue}"
+      done
       if [[ "$line" =~ ^([^=]+=)\"(.*)\"$ || "$line" =~ ^([^=]+=)\'(.*)\'$ ]]; then
         line="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
       fi
