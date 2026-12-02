@@ -139,12 +139,12 @@ HANDSHAKES: List[Tuple[str, List[str]]] = [
     ),
 ]
 
-FIPS_PANIC_PATTERNS = ("FIPS mode requested", "opensslcrypto", "panic:")
+FIPS_PANIC_PATTERNS = ("FIPS mode requested", "panic: opensslcrypto", "panic:")
 
 
 def _read_node_fips_state(instance: harness.Instance) -> str:
     setup_log = instance.exec(
-        ["tail", "-n", "80", "/var/log/ku6946-fips-setup.log"],
+        ["head", "-n", "120", "/var/log/ku6946-fips-setup.log"],
         capture_output=True,
         check=False,
         text=True,
@@ -245,6 +245,29 @@ def _verify_cilium_healthy(instance: harness.Instance, log_envoy: bool = False) 
             agent_pod_name = name
 
     if log_envoy and agent_pod_name:
+        pod_fips = instance.exec(
+            [
+                "k8s",
+                "kubectl",
+                "exec",
+                "-n",
+                "kube-system",
+                agent_pod_name,
+                "-c",
+                "cilium-agent",
+                "--",
+                "cat",
+                "/proc/sys/crypto/fips_enabled",
+            ],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        pod_fips_val = (
+            pod_fips.stdout.strip() if pod_fips.returncode == 0 else "missing"
+        )
+        LOG.info("[KU-6946] POD fips_enabled=%s", pod_fips_val)
+
         envoy_ver = instance.exec(
             [
                 "k8s",
