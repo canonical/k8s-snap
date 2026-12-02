@@ -43,8 +43,8 @@ func ParseArgumentLine(line string) (key string, value string) {
 	key = line[:splitIndex]
 	value = strings.TrimSpace(line[splitIndex+1:]) // Remove any leading space in value
 
-	// Remove extra surrounding quotations from the value
-	value = strings.Trim(value, "\"")
+	// Remove extra surrounding quotations from the value, as the shell does when starting the service
+	value = strings.Trim(value, `"'`)
 
 	return key, value
 }
