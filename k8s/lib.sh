@@ -314,15 +314,17 @@ k8s::common::read_args_file() {
   local -a raw_lines=()
   mapfile -t raw_lines < <(grep -vE '^[[:space:]]*($|#)' "$file")
 
-  local line varname varvalue
+  local line remainder expanded
   for line in "${raw_lines[@]}"; do
     line="${line#"${line%%[![:space:]]*}"}"
     line="${line%"${line##*[![:space:]]}"}"
-    while [[ "$line" =~ \$\{?([A-Za-z_][A-Za-z0-9_]*)\}? ]]; do
-      varname="${BASH_REMATCH[1]}"
-      varvalue="${!varname:-}"
-      line="${line/${BASH_REMATCH[0]}/$varvalue}"
+    expanded=""
+    remainder="$line"
+    while [[ "$remainder" =~ ^([^$]*)\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?(.*)$ ]]; do
+      expanded+="${BASH_REMATCH[1]}${!BASH_REMATCH[2]:-}"
+      remainder="${BASH_REMATCH[3]}"
     done
+    line="${expanded}${remainder}"
     if [[ "$line" =~ ^([^=]+=)\"(.*)\"$ || "$line" =~ ^([^=]+=)\'(.*)\'$ ]]; then
       line="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
     fi

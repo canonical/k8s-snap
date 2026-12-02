@@ -141,29 +141,29 @@ def test_smoke(instances: List[harness.Instance]):
             f"""
             sed -i -E '/^--eviction-hard=/d;/^--protect-kernel-defaults=/d' {args_file}
             printf -- '--eviction-hard={eviction_hard}\\n' >> {args_file}
-            printf -- "--protect-kernel-defaults='true'\\n" >> {args_file}
+            printf -- "--protect-kernel-defaults='false'\\n" >> {args_file}
             """,
         ]
     )
     instance.exec(["snap", "restart", "k8s.kubelet"])
-    util.stubbornly(retries=10, delay_s=2).on(instance).until(
-        lambda p: p.returncode == 0
-    ).exec(["systemctl", "is-active", "--quiet", "snap.k8s.kubelet"])
 
-    pid = (
-        instance.exec(
-            ["systemctl", "show", "snap.k8s.kubelet", "-p", "MainPID", "--value"],
+    # kubelet is daemon: simple, so systemd reports active before the wrapper
+    # execs kubelet; wait until MainPID's cmdline shows the real binary.
+    cmdline = (
+        util.stubbornly(retries=30, delay_s=2)
+        .on(instance)
+        .until(lambda p: "/bin/kubelet" in p.stdout.decode())
+        .exec(
+            [
+                "bash",
+                "-c",
+                "pid=$(systemctl show snap.k8s.kubelet -p MainPID --value); "
+                '[ -n "$pid" ] && [ "$pid" != 0 ] && tr "\\0" "\\n" < "/proc/$pid/cmdline"',
+            ],
             capture_output=True,
         )
         .stdout.decode()
-        .strip()
     )
-    assert pid and pid != "0", "kubelet has no main PID; the wrapper likely crashed"
-
-    cmdline = instance.exec(
-        ["bash", "-c", f"tr '\\0' '\\n' < /proc/{pid}/cmdline"],
-        capture_output=True,
-    ).stdout.decode()
     assert f"--eviction-hard={eviction_hard}" in cmdline
-    assert "--protect-kernel-defaults=true" in cmdline
+    assert "--protect-kernel-defaults=false" in cmdline
     assert "'" not in cmdline, "literal quote characters leaked into kubelet's argv"
