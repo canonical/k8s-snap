@@ -302,6 +302,34 @@ k8s::common::validate_env() {
   done
 }
 
+# Read a line-based service argument file into an array, expanding $VAR/${VAR} references
+# Example: 'k8s::common::read_args_file "${SNAP_COMMON}/args/kubelet" args'
+k8s::common::read_args_file() {
+  local file="$1"
+  local -n _k8s_read_args_file_out="$2"
+  _k8s_read_args_file_out=()
+
+  [[ -f "$file" ]] || return 0
+
+  local -a raw_lines=()
+  mapfile -t raw_lines < <(grep -vE '^[[:space:]]*($|#)' "$file")
+
+  local line varname varvalue
+  for line in "${raw_lines[@]}"; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    while [[ "$line" =~ \$\{?([A-Za-z_][A-Za-z0-9_]*)\}? ]]; do
+      varname="${BASH_REMATCH[1]}"
+      varvalue="${!varname:-}"
+      line="${line/${BASH_REMATCH[0]}/$varvalue}"
+    done
+    if [[ "$line" =~ ^([^=]+=)\"(.*)\"$ || "$line" =~ ^([^=]+=)\'(.*)\'$ ]]; then
+      line="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+    fi
+    _k8s_read_args_file_out+=("$line")
+  done
+}
+
 # Execute a "$SNAP/bin/$service" with arguments from "$SNAP_DATA/args/$service" and optional additional args
 # Environment variables are loaded from "$SNAP_DATA/args/$service-env" and "$SNAP_DATA/args/snap-env"
 # Example: 'k8s::common::execute kubelet' or 'k8s::common::execute k8s status'
@@ -312,24 +340,9 @@ k8s::common::execute() {
   k8s::common::setup_env
 
   declare -a args=()
-
-  if [[ -f "${SNAP_COMMON}/args/${service_name}" ]]; then
-    mapfile -t file_args < <(grep -vE '^[[:space:]]*($|#)' "${SNAP_COMMON}/args/${service_name}")
-    local line varname varvalue
-    for line in "${file_args[@]}"; do
-      line="${line#"${line%%[![:space:]]*}"}"
-      line="${line%"${line##*[![:space:]]}"}"
-      while [[ "$line" =~ \$\{?([A-Za-z_][A-Za-z0-9_]*)\}? ]]; do
-        varname="${BASH_REMATCH[1]}"
-        varvalue="${!varname:-}"
-        line="${line/${BASH_REMATCH[0]}/$varvalue}"
-      done
-      if [[ "$line" =~ ^([^=]+=)\"(.*)\"$ || "$line" =~ ^([^=]+=)\'(.*)\'$ ]]; then
-        line="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
-      fi
-      args+=("$line")
-    done
-  fi
+  declare -a file_args=()
+  k8s::common::read_args_file "${SNAP_COMMON}/args/${service_name}" file_args
+  args+=("${file_args[@]}")
 
   args+=("$@")
 

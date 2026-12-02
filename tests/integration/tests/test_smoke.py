@@ -128,3 +128,42 @@ def test_smoke(instances: List[harness.Instance]):
     util.check_snap_services_ready(instance)
     util.check_service_restarts(instance)
     util.check_service_logs_for_panics(instance)
+
+    # Regression test for GH#3492: an args-file value containing a shell
+    # metacharacter or wrapped in quotes must still reach argv correctly.
+    LOG.info("Verifying kubelet args file parsing handles special characters")
+    args_file = "/var/snap/k8s/common/args/kubelet"
+    eviction_hard = "memory.available<100Mi,nodefs.available<1Gi,imagefs.available<1Gi"
+    instance.exec(
+        [
+            "bash",
+            "-c",
+            f"""
+            sed -i -E '/^--eviction-hard=/d;/^--protect-kernel-defaults=/d' {args_file}
+            printf -- '--eviction-hard={eviction_hard}\\n' >> {args_file}
+            printf -- "--protect-kernel-defaults='true'\\n" >> {args_file}
+            """,
+        ]
+    )
+    instance.exec(["snap", "restart", "k8s.kubelet"])
+    util.stubbornly(retries=10, delay_s=2).on(instance).until(
+        lambda p: p.returncode == 0
+    ).exec(["systemctl", "is-active", "--quiet", "snap.k8s.kubelet"])
+
+    pid = (
+        instance.exec(
+            ["systemctl", "show", "snap.k8s.kubelet", "-p", "MainPID", "--value"],
+            capture_output=True,
+        )
+        .stdout.decode()
+        .strip()
+    )
+    assert pid and pid != "0", "kubelet has no main PID; the wrapper likely crashed"
+
+    cmdline = instance.exec(
+        ["bash", "-c", f"tr '\\0' '\\n' < /proc/{pid}/cmdline"],
+        capture_output=True,
+    ).stdout.decode()
+    assert f"--eviction-hard={eviction_hard}" in cmdline
+    assert "--protect-kernel-defaults=true" in cmdline
+    assert "'" not in cmdline, "literal quote characters leaked into kubelet's argv"
