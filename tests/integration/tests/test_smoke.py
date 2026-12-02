@@ -152,7 +152,7 @@ def _verify_strict_pod_confinement(instance: harness.Instance) -> None:
         "snap.k8s.containerd" in cilium_attr
     ), f"Expected privileged cilium-agent under snap.k8s.containerd, got {cilium_attr!r}"
 
-    # Non-root with NoNewPrivileges exercises runc's setuid-before-profile-change ordering.
+    # Non-root with NoNewPrivileges, which only allows stacking a profile, not replacing it.
     pod_manifest = """apiVersion: v1
 kind: Pod
 metadata:
@@ -192,8 +192,8 @@ spec:
         ).stdout.strip()
         LOG.info("Strict non-root pod AppArmor label of %s: %s", path, attr)
         assert (
-            attr == "cri-containerd.apparmor.d (enforce)"
-        ), f"Expected {path} under cri-containerd.apparmor.d (enforce), got {attr!r}"
+            "cri-containerd.apparmor.d" in attr and "snap.k8s.containerd" in attr
+        ), f"Expected {path} stacked on cri-containerd and the snap profile, got {attr!r}"
 
     instance.exec(
         ["k8s", "kubectl", "exec", "strict-apparmor-check", "--", "kill", "-TERM", "1"]
