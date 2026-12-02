@@ -306,7 +306,7 @@ k8s::common::validate_env() {
 # evaluating it as an array literal keeps them as literal argument text
 # Example: 'declare -a args="($(k8s::common::escape_args_file "${SNAP_COMMON}/args/kubelet"))"'
 k8s::common::escape_args_file() {
-  local LC_ALL=C content escaped="" c quote="" word_start=1 i j depth open close comment
+  local LC_ALL=C content escaped="" c d quote="" word_start=1 i j k depth open close comment
   content="$(<"$1")"
   for (( i = 0; i < ${#content}; i++ )); do
     c="${content:i:1}"
@@ -317,26 +317,39 @@ k8s::common::escape_args_file() {
     fi
     if [[ "$c" == "\\" ]]; then
       escaped+="${content:i:2}"
+      [[ "${content:i+1:1}" == $'\n' ]] || word_start=0
       i=$(( i + 1 ))
-      word_start=0
       continue
     fi
     if [[ "$c" == '`' || ( "$c" == '$' && "${content:i+1:1}" == [\({] ) ||
+          ( -z "$quote" && "$c" == '$' && "${content:i+1:1}" == "'" ) ||
           ( -z "$quote" && "$c" == [\<\>] && "${content:i+1:1}" == "(" ) ]]; then
       if [[ "$c" == '`' ]]; then
         open="" close='`' depth=1 j=$(( i + 1 ))
+      elif [[ "${content:i+1:1}" == "'" ]]; then
+        open="" close="'" depth=1 j=$(( i + 2 ))
       else
         open="${content:i+1:1}" depth=0 j=$(( i + 1 ))
         [[ "$open" == "(" ]] && close=")" || close="}"
       fi
       while (( j < ${#content} )); do
-        if [[ "${content:j:1}" == "\\" ]]; then
+        d="${content:j:1}"
+        if [[ "$d" == "\\" ]]; then
           j=$(( j + 2 ))
           continue
         fi
-        if [[ -n "$open" && "${content:j:1}" == "$open" ]]; then
+        if [[ -n "$open" && ( "$d" == "'" || "$d" == '"' ) ]]; then
+          k=$(( j + 1 ))
+          while (( k < ${#content} )) && [[ "${content:k:1}" != "$d" ]]; do
+            [[ "${content:k:1}" == "\\" && ( "$d" == '"' || "${content:j-1:1}" == '$' ) ]] && k=$(( k + 1 ))
+            k=$(( k + 1 ))
+          done
+          j=$(( k + 1 ))
+          continue
+        fi
+        if [[ -n "$open" && "$d" == "$open" ]]; then
           depth=$(( depth + 1 ))
-        elif [[ "${content:j:1}" == "$close" ]]; then
+        elif [[ "$d" == "$close" ]]; then
           depth=$(( depth - 1 ))
           (( depth == 0 )) && break
         fi
