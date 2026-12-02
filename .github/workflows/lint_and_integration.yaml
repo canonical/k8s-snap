@@ -286,7 +286,7 @@ jobs:
           tar czf k8s-test-suite.tar.gz tests/integration/
       - name: Submit Testflinger Job
         id: testflinger
-        uses: canonical/testflinger/.github/actions/submit@2146b4b5e6b8bb7ed6906e694222e7fc15197c9e # main
+        uses: canonical/testflinger/.github/actions/submit@5030af180fe2caa9aeecaa3f6febd2f47c6db3be # main
         timeout-minutes: 75
         with:
           poll: true
