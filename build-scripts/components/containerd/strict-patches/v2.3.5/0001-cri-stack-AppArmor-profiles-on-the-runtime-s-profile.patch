@@ -1,0 +1,73 @@
+From 3e299b45ccab7f8bab30de4e20cbac1ac0a71e8f Mon Sep 17 00:00:00 2001
+From: Benjamin Schimke <benjamin.schimke@canonical.com>
+Date: Wed, 2 Dec 2026 16:03:04 +0100
+Subject: [PATCH] cri: stack AppArmor profiles on the runtime's profile
+
+Under strict snap confinement containerd runs in the snap's AppArmor profile.
+Stacking the container profile on top of it, instead of replacing it, keeps
+the snap profile bounding the container and is allowed with NoNewPrivileges.
+---
+ internal/cri/sputil/apparmor_linux.go | 21 +++++++++++++++++++--
+ 1 file changed, 19 insertions(+), 2 deletions(-)
+
+diff --git a/internal/cri/sputil/apparmor_linux.go b/internal/cri/sputil/apparmor_linux.go
+index 3e352b9..f7063ee 100644
+--- a/internal/cri/sputil/apparmor_linux.go
++++ b/internal/cri/sputil/apparmor_linux.go
+@@ -18,18 +18,35 @@ package sputil
+ 
+ import (
+ 	"bufio"
++	"context"
+ 	"errors"
+ 	"fmt"
+ 	"io"
+ 	"os"
+ 	"strings"
+ 
++	specs "github.com/opencontainers/runtime-spec/specs-go"
+ 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
+ 
+ 	"github.com/containerd/containerd/v2/contrib/apparmor"
++	"github.com/containerd/containerd/v2/core/containers"
+ 	"github.com/containerd/containerd/v2/pkg/oci"
+ )
+ 
++// withStacking stacks the container profile on top of containerd's own (snap) profile
++// instead of replacing it, so the container gets the intersection of both.
++func withStacking(opt oci.SpecOpts) oci.SpecOpts {
++	return func(ctx context.Context, client oci.Client, c *containers.Container, s *specs.Spec) error {
++		if err := opt(ctx, client, c, s); err != nil {
++			return err
++		}
++		if p := s.Process.ApparmorProfile; p != "" && !strings.HasPrefix(p, "&") {
++			s.Process.ApparmorProfile = "&" + p
++		}
++		return nil
++	}
++}
++
+ func GenerateApparmorSecurityProfile(profilePath string) (*runtime.SecurityProfile, error) {
+ 	if profilePath != "" {
+ 		return generateSecurityProfile(profilePath)
+@@ -70,7 +87,7 @@ func GenerateApparmorSpecOpts(sp *runtime.SecurityProfile, privileged, apparmorE
+ 			return nil, nil
+ 		}
+ 		// TODO (mikebrow): delete created apparmor default profile
+-		return apparmor.WithDefaultProfile(appArmorDefaultProfileName), nil
++		return withStacking(apparmor.WithDefaultProfile(appArmorDefaultProfileName)), nil
+ 	case runtime.SecurityProfile_Localhost:
+ 		// trimming the localhost/ prefix just in case even through it should not
+ 		// be necessary with the new SecurityProfile struct
+@@ -81,7 +98,7 @@ func GenerateApparmorSpecOpts(sp *runtime.SecurityProfile, privileged, apparmorE
+ 			}
+ 			return nil, fmt.Errorf("apparmor profile not found %s", appArmorProfile)
+ 		}
+-		return apparmor.WithProfile(appArmorProfile), nil
++		return withStacking(apparmor.WithProfile(appArmorProfile)), nil
+ 	default:
+ 		return nil, errors.New("apparmor unknown ProfileType")
+ 	}
+-- 
+2.43.0
+
