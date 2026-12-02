@@ -215,15 +215,8 @@ class MultipassHarness(Harness):
             "Copying file %s from instance %s to %s", source, instance_id, destination
         )
         try:
-            run(
-                [
-                    "sudo",
-                    "multipass",
-                    "transfer",
-                    f"{instance_id}:{source}",
-                    destination,
-                ]
-            )
+            # Root in the multipass snap lacks dac_override, so it can't write into the user's dir.
+            run(["multipass", "transfer", f"{instance_id}:{source}", destination])
         except subprocess.CalledProcessError as e:
             raise HarnessError("multipass file pull command failed") from e
 
