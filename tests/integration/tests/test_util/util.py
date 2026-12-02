@@ -601,6 +601,20 @@ def setup_k8s_snap(
 
     configure_cpuset_controller(instance)
 
+    if config.SNAPD_CHANNEL:
+        LOG.info("Install snapd from %s", config.SNAPD_CHANNEL)
+        ch = shlex.quote(config.SNAPD_CHANNEL)
+        stubbornly(retries=5, delay_s=10).on(instance).exec(
+            [
+                "bash",
+                "-c",
+                f"snap refresh snapd --channel={ch} || snap install snapd --channel={ch}",
+            ],
+            timeout=60 * 5,
+        )
+        out = instance.exec(["snap", "version"], capture_output=True, text=True)
+        LOG.info("snap version:\n%s", out.stdout)
+
     if cached_snaps and which_snap in cached_snaps:
         LOG.info("Install k8s snap from cache for %s", which_snap)
         snap_file, assert_file = cached_snaps[which_snap]

@@ -48,6 +48,9 @@ SNAP = os.getenv("TEST_SNAP")
 # SNAP_NAME is the name of the snap under test.
 SNAP_NAME = os.getenv("TEST_SNAP_NAME") or "k8s"
 
+# SNAPD_CHANNEL installs snapd from this channel before the snap under test, if set.
+SNAPD_CHANNEL = os.getenv("TEST_SNAPD_CHANNEL") or ""
+
 # SUBSTRATE is the substrate to use for running the integration tests.
 # One of 'lxd' (default), 'juju', 'multipass', or 'bare_metal'.
 SUBSTRATE = os.getenv("TEST_SUBSTRATE") or "lxd"
