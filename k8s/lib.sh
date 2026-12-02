@@ -314,8 +314,16 @@ k8s::common::execute() {
   declare -a args=()
 
   if [[ -f "${SNAP_COMMON}/args/${service_name}" ]]; then
-    declare -a file_args="($(cat "${SNAP_COMMON}/args/${service_name}"))"
-    args+=("${file_args[@]}")
+    mapfile -t file_args < <(grep -vE '^[[:space:]]*($|#)' "${SNAP_COMMON}/args/${service_name}")
+    local line
+    for line in "${file_args[@]}"; do
+      line="${line#"${line%%[![:space:]]*}"}"
+      line="${line%"${line##*[![:space:]]}"}"
+      if [[ "$line" =~ ^([^=]+=)\"(.*)\"$ || "$line" =~ ^([^=]+=)\'(.*)\'$ ]]; then
+        line="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+      fi
+      args+=("$line")
+    done
   fi
 
   args+=("$@")
