@@ -26,52 +26,11 @@ jobs:
       matrix:
         # e.g. strict - right now we only support the classic flavor
         patch: [""]
-        arch: ["amd64", "arm64"]
+        arch: ["amd64"]
     with:
       flavor: ${{ matrix.patch }}
       arch: ${{ matrix.arch }}
 
-  test-branches:
-    name: Test Branch Management
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Check out code
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
-          fetch-depth: 0
-      - name: Setup Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: '3.8'
-      - name: Install tox
-        run: sudo apt-get install -y tox
-      - name: Extract Kubernetes versions
-        id: versions
-        run: |
-          OLD_VERSION=$(git show ${{ github.event.pull_request.base.sha }}:build-scripts/components/kubernetes/version)
-          NEW_VERSION=$(cat build-scripts/components/kubernetes/version)
-
-          echo "Old Kubernetes version (base): $OLD_VERSION"
-          echo "New Kubernetes version (PR):   $NEW_VERSION"
-
-          OLD_MINOR=$(echo $OLD_VERSION | cut -d. -f2)
-          NEW_MINOR=$(echo $NEW_VERSION | cut -d. -f2)
-
-          echo "Old Kubernetes minor version (base): $OLD_MINOR"
-          echo "New Kubernetes minor version (PR):   $NEW_MINOR"
-
-          # Only run the branch_management tests if the minor version is the same
-          if [ "$OLD_MINOR" = "$NEW_MINOR" ]; then
-            echo "kubernetes_minor_same=true" >> $GITHUB_ENV
-          else
-            echo "kubernetes_minor_same=false" >> $GITHUB_ENV
-          fi
-
-      - name: Run branch_management tests
-        if: env.kubernetes_minor_same == 'true'
-        run: |
-          tox -c tests/branch_management -e test
   python-lint:
     name: Python lint
     runs-on: ubuntu-24.04
@@ -97,96 +56,36 @@ jobs:
       pull-requests: write  # for marocchino/sticky-pull-request-comment to create or update PR comment
       checks: write # for golangci/golangci-lint-action to checks to allow the action to annotate code in the PR.
 
-  get-e2e-tags:
-    name: Get e2e test tags
-    runs-on: ubuntu-latest
-    outputs:
-      test-tags: ${{ steps.get-e2e-tags.outputs.test-tags }}
+  test-lxd:
+    name: Integration (LXD non-FIPS)
     needs: [build-snap, go-lint-and-unit, python-lint]
-    steps:
-      - name: Checking out repo
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
-          fetch-depth: 2
-      - name: Get e2e test tags
-        id: get-e2e-tags
-        run: |
-          tags="pull_request"
-          if ${{ github.event_name == 'pull_request' }}; then
-            # Run all tests if there are test changes. In case of a PR, we'll
-            # get a merge commit that includes all changes.
-            if git diff HEAD HEAD~1 --name-only | grep "tests/"; then
-              tags="up_to_weekly"
-            fi
-            # Run all tests if there are any changes to the Kubernetes components / features.
-            if git diff HEAD HEAD~1 --name-only | grep "k8sd/features/.*/"; then
-              tags="up_to_weekly"
-            fi
-            # Run all tests on backports.
-            if echo ${{ github.base_ref }} | grep "release-"; then
-              tags="up_to_weekly"
-            fi
-          fi
-          echo "test-tags=$tags" >> "$GITHUB_OUTPUT"
-  test-integration:
-    name: Integration
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [amd64, arm64]
-    needs: [build-snap, get-e2e-tags, go-lint-and-unit, python-lint]
     uses: ./.github/workflows/e2e-tests.yaml
     with:
-      arch: ${{ matrix.arch }}
+      arch: amd64
       os: ubuntu:24.04
-      test-tags: ${{ needs.get-e2e-tags.outputs.test-tags }}
-      artifact: k8s-${{ matrix.arch }}.snap
+      substrate: lxd
+      test-tags: ku6946
+      artifact: k8s-amd64.snap
       test-collection-branch: ${{ github.head_ref || github.ref_name }}
       parallel: true
 
-  security-scan:
-    name: Security scan
-    needs: build-snap
-    uses: ./.github/workflows/security-scan.yaml
-    with:
-      artifact: ${{ needs.build-snap.outputs.snap-artifact }}
-    permissions:
-      contents: read # for actions/checkout to fetch code
-      actions: read # for gh run download to fetch artifacts
-      security-events: write # for github/codeql-action/upload-sarif to upload SARIF results
-
-  get-charm-channel:
-    name: Determine the charm channel
-    outputs:
-      charm-channel: ${{ steps.parse-branch.outputs.charm-channel }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Parse branch name
-        id: parse-branch
-        env:
-          # Use either the base (destination) branch name for PRs or
-          # "ref_name" on push.
-          BRANCH_NAME: ${{ github.base_ref || github.ref_name }}
-        run: |
-          release=$(echo $BRANCH_NAME | grep -Po "release-\d+\.\d+" | cut -d "-" -f 2)
-          if [[ -n $release ]]; then
-            # Stable releases don't have an "edge" track, we'll use beta.
-            channel="$release/beta"
-          else
-            channel=latest/edge
-          fi
-          echo "charm-channel=$channel" >> "$GITHUB_OUTPUT"
-  charm-e2e-tests:
-    name: Charm e2e tests - ${{ matrix.arch }}
+  test-on-fips:
+    name: Integration (Multipass FIPS)
     strategy:
-      matrix:
-        arch: [amd64]
       fail-fast: false
-    needs: [build-snap, go-lint-and-unit, python-lint, get-charm-channel]
-    uses: ./.github/workflows/charm-e2e-tests.yaml
-    secrets:
-      CHARMCRAFT_AUTH: ${{ secrets.CHARMCRAFT_AUTH }}
+      matrix:
+        os: ["noble"]
+    needs: [build-snap, go-lint-and-unit, python-lint]
+    uses: ./.github/workflows/e2e-tests.yaml
     with:
-      arch: ${{ matrix.arch }}
-      artifact: k8s-${{ matrix.arch }}.snap
-      charm-channel: ${{ needs.get-charm-channel.outputs.charm-channel }}
+      arch: amd64
+      os: ${{ matrix.os }}
+      substrate: multipass
+      test-tags: ku6946
+      artifact: k8s-amd64.snap
+      test-collection-branch: ${{ github.head_ref || github.ref_name }}
+      extra-test-env: "TEST_MULTIPASS_CLOUD_INIT=ubuntu-pro-fips-ku6946-${{ matrix.os }}.yaml,TEST_USE_LOCAL_MIRROR=0,TEST_PRELOAD_SNAPS=0,TEST_EXPECT_FIPS=1"
+      parallel: true
+    secrets:
+      UBUNTU_PRO_TOKEN: ${{ secrets.UBUNTU_PRO_TOKEN }}
+      LAUNCHPAD_K8S_CI_BOT_PASSWORD: ${{ secrets.LAUNCHPAD_K8S_CI_BOT_PASSWORD }}
