@@ -42,6 +42,8 @@ certain configuration settings (prefixed with `bootstrap-`) that cannot be
 changed later. Be sure to check the charm's documentation beforehand to
 understand the available configuration options.
 
+(charm-cluster-annotations)=
+
 ### Cluster annotations
 
 ```{note}

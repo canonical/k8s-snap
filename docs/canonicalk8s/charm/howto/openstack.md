@@ -57,13 +57,13 @@ applications:
     charm: openstack-integrator
     num_units: 1
     trust: true
-    base: ubuntu@22.04
+    base: ubuntu@24.04
   openstack-cloud-controller:
     charm: openstack-cloud-controller
-    base: ubuntu@22.04
+    base: ubuntu@24.04
   cinder-csi:
     charm: cinder-csi
-    base: ubuntu@22.04
+    base: ubuntu@24.04
 relations:
   - [openstack-cloud-controller:kube-control,            k8s:kube-control]
   - [cinder-csi:kube-control,                            k8s:kube-control]

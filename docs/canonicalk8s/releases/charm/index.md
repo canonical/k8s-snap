@@ -4,6 +4,8 @@ myst:
     description: "Release notes index for Canonical Kubernetes charms, listing changes, new features, and bug fixes for each Juju operator version."
 ---
 
+(charm-release-notes-index)=
+
 # Release notes
 
 This is an index page for all the available releases of the {{product}}
@@ -19,6 +21,7 @@ new features, bug fixes and backwards-incompatible changes.
 1.33
 1.34
 1.35
+1.36
 ```
 
 ## Upgrade notes
