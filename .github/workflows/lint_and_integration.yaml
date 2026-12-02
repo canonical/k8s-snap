@@ -209,6 +209,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       test-tags: ${{ steps.get-e2e-tags.outputs.test-tags }}
+      run-gpu: ${{ steps.get-e2e-tags.outputs.run-gpu }}
     needs: [build-snap, python-lint]
     steps:
       - name: Checking out repo
@@ -224,11 +225,16 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           tags="pull_request"
+          run_gpu="false"
           if [ "$EVENT_NAME" = "pull_request" ]; then
+            changed_files="$(git diff --name-only HEAD^1 HEAD)"
             # Run all tests if there are test changes or on backports. In case of a PR, we'll
             # get a merge commit that includes all changes.
-            if git diff --name-only HEAD^1 HEAD | grep -qE "^(snap/|k8s/|build-scripts/|tests/)" || echo "$BASE_REF" | grep -q "^release-"; then
+            if printf '%s\n' "$changed_files" | grep -qE "^(snap/|k8s/|build-scripts/|tests/)" || echo "$BASE_REF" | grep -q "^release-"; then
               tags="up_to_weekly"
+            fi
+            if printf '%s\n' "$changed_files" | grep -qE "^(tests/integration/(tests|templates)/gpu/|ci/testflinger-jobs/gpu/)"; then
+              run_gpu="true"
             fi
           else
             # Run all tests on backports.
@@ -237,6 +243,7 @@ jobs:
             fi
           fi
           echo "test-tags=$tags" >> "$GITHUB_OUTPUT"
+          echo "run-gpu=$run_gpu" >> "$GITHUB_OUTPUT"
   test-integration:
     name: Integration
     strategy:
@@ -255,67 +262,23 @@ jobs:
       parallel: true
   run-testflinger-tests:
     name: GPU Operator (Testflinger) - ${{ matrix.arch }}
-    runs-on: self-hosted-linux-amd64-noble-private-endpoint-small
     needs: [build-snap, get-e2e-tags]
-    # Dedicated, shared GPU devices behind a queue, and secrets that fork PRs
-    # don't get. Run with the weekly-tier tests this test is tagged for: after
-    # every push, and on same-repo PRs that change tests, features or backports.
+    # Fork PRs lack Testflinger secrets; only run on PRs that modify the GPU test itself.
     if: >-
-      github.event_name == 'push' ||
-      (github.event.pull_request.head.repo.full_name == github.repository &&
-      needs.get-e2e-tags.outputs.test-tags == 'up_to_weekly')
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.get-e2e-tags.outputs.run-gpu == 'true'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: amd64
-            job-file: ci/testflinger-jobs/gpu-operator-test-amd64.yaml
-          - arch: arm64
-            job-file: ci/testflinger-jobs/gpu-operator-test-arm64.yaml
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: Download k8s snap
-        uses: $/.github/actions/download-k8s-snap
-        with:
-          artifact: k8s-${{ matrix.arch }}.snap
-      - name: Archive test suite
-        run: |
-          tar czf k8s-test-suite.tar.gz tests/integration/
-      - name: Submit Testflinger Job
-        id: testflinger
-        uses: canonical/testflinger/.github/actions/submit@257ef71c8042a41925d7185d46fc3171ea2112f5 # submit/v1.6.0
-        timeout-minutes: 75
-        with:
-          poll: true
-          job-path: ${{ matrix.job-file }}
-          attachments-relative-to: .
-          client-id: ${{ secrets.TESTFLINGER_USERNAME }}
-          secret-key: ${{ secrets.TESTFLINGER_PASSWORD }}
-      # The job files copy the JUnit report and inspection reports into the
-      # job's `artifacts` directory, which Testflinger uploads after the job
-      # ends whether or not the test passed.
-      - name: Download Testflinger artifacts
-        if: ${{ always() && steps.testflinger.outputs.id != '' }}
-        continue-on-error: true
-        env:
-          TESTFLINGER_CLIENT_ID: ${{ secrets.TESTFLINGER_USERNAME }}
-          TESTFLINGER_SECRET_KEY: ${{ secrets.TESTFLINGER_PASSWORD }}
-          JOB_ID: ${{ steps.testflinger.outputs.id }}
-        run: |
-          mkdir -p testflinger-artifacts
-          testflinger artifacts --filename testflinger-artifacts/artifacts.tgz "$JOB_ID"
-          tar xzf testflinger-artifacts/artifacts.tgz -C testflinger-artifacts
-          rm testflinger-artifacts/artifacts.tgz
-      - name: Upload Testflinger artifacts
-        if: ${{ always() && steps.testflinger.outputs.id != '' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: testflinger-gpu-${{ matrix.arch }}
-          path: testflinger-artifacts
-          if-no-files-found: warn
+        arch: [amd64, arm64]
+    uses: $/.github/workflows/testflinger-tests.yaml
+    with:
+      arch: ${{ matrix.arch }}
+      artifact: k8s-${{ matrix.arch }}.snap
+    secrets:
+      TESTFLINGER_USERNAME: ${{ secrets.TESTFLINGER_USERNAME }}
+      TESTFLINGER_PASSWORD: ${{ secrets.TESTFLINGER_PASSWORD }}
   security-scan:
     name: Security scan
     needs: build-snap
