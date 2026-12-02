@@ -503,6 +503,9 @@ def _wait_for_upgrades_completed(instance: harness.Instance) -> None:
 
     def _all_completed(proc) -> bool:
         items = json.loads(proc.stdout)["items"]
+        if not items:
+            LOG.info("Waiting for an Upgrade CR to be created")
+            return False
         failed = [
             cr["metadata"]["name"]
             for cr in items
