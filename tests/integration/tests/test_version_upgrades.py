@@ -3,7 +3,7 @@
 #
 import json
 import logging
-from typing import List
+from typing import List, Optional
 
 import pytest
 import yaml
@@ -26,7 +26,7 @@ def test_version_upgrades(
     instances: List[harness.Instance],
     tmp_path,
     containerd_cfgdir: str,
-    registry: Registry,
+    registry: Optional[Registry],
 ):
     channels = config.VERSION_UPGRADE_CHANNELS
     cp = instances[0]
@@ -83,7 +83,7 @@ def test_version_upgrades(
     # Setup the k8s snap from the bootstrap channel and setup basic configuration.
     for instance in instances:
         util.setup_k8s_snap(instance, current_channel, cached_snaps=cached_snaps)
-        if config.USE_LOCAL_MIRROR:
+        if config.USE_LOCAL_MIRROR and registry:
             registry.apply_configuration(instance, containerd_cfgdir)
 
     cp.exec(["k8s", "bootstrap"])
@@ -156,7 +156,7 @@ def test_version_downgrades_with_rollback(
     instances: List[harness.Instance],
     tmp_path,
     containerd_cfgdir: str,
-    registry: Registry,
+    registry: Optional[Registry],
 ):
     """
     This test will downgrade the snap through the channels, and at each downgrade, attempt a rollback.
@@ -210,7 +210,7 @@ def test_version_downgrades_with_rollback(
     # Setup the k8s snap from the bootstrap channel and setup basic configuration.
     for instance in instances:
         util.setup_k8s_snap(instance, current_channel, cached_snaps=cached_snaps)
-        if config.USE_LOCAL_MIRROR:
+        if config.USE_LOCAL_MIRROR and registry:
             registry.apply_configuration(instance, containerd_cfgdir)
     cp.exec(["k8s", "bootstrap"])
     # Avoid racing the bootstrap node's kubelet Node registration (join can
@@ -300,7 +300,7 @@ def test_feature_upgrades_inplace(
     instances: List[harness.Instance],
     tmp_path,
     containerd_cfgdir: str,
-    registry: Registry,
+    registry: Optional[Registry],
 ):
     """Verify that feature upgrades function correctly.
 
