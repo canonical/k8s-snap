@@ -134,7 +134,7 @@ def test_smoke(instances: List[harness.Instance]):
 
 
 def _verify_strict_pod_confinement(instance: harness.Instance) -> None:
-    """Verify privileged and NoNewPrivileges pods run under the expected AppArmor profiles."""
+    """Verify pod AppArmor profiles and that a kubectl exec process can signal the workload."""
     cilium_attr = instance.exec(
         [
             "k8s",
@@ -157,15 +157,21 @@ def _verify_strict_pod_confinement(instance: harness.Instance) -> None:
         "snap.k8s.containerd" in cilium_attr
     ), f"Expected privileged cilium-agent under snap.k8s.containerd, got {cilium_attr!r}"
 
+    # Non-root with NoNewPrivileges, which allows stacking a profile but not replacing it.
     pod_manifest = """apiVersion: v1
 kind: Pod
 metadata:
   name: strict-apparmor-check
   namespace: default
 spec:
+  restartPolicy: Never
+  securityContext:
+    runAsUser: 1000
+    runAsNonRoot: true
   containers:
-    - name: nginx
-      image: ghcr.io/containerd/nginx:1.27.0
+    - name: app
+      image: ghcr.io/containerd/busybox:1.28
+      command: ["sh", "-c", "trap 'exit 0' TERM; while true; do sleep 1; done"]
       securityContext:
         allowPrivilegeEscalation: false
 """
@@ -183,23 +189,30 @@ spec:
             "--timeout=180s",
         ]
     )
-    pod_attr = instance.exec(
+    for path in ("/proc/1/attr/current", "/proc/self/attr/current"):
+        attr = instance.exec(
+            ["k8s", "kubectl", "exec", "strict-apparmor-check", "--", "cat", path],
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        LOG.info("Strict non-root pod AppArmor label of %s: %s", path, attr)
+        assert (
+            attr == "cri-containerd.apparmor.d//&snap.k8s.containerd (enforce)"
+        ), f"Expected {path} stacked on the snap profile, got {attr!r}"
+
+    instance.exec(
+        ["k8s", "kubectl", "exec", "strict-apparmor-check", "--", "kill", "-TERM", "1"]
+    )
+    instance.exec(
         [
             "k8s",
             "kubectl",
-            "exec",
-            "strict-apparmor-check",
-            "--",
-            "cat",
-            "/proc/1/attr/current",
-        ],
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    LOG.info("Strict NoNewPrivileges pod AppArmor label: %s", pod_attr)
-    assert (
-        pod_attr == "cri-containerd.apparmor.d (enforce)"
-    ), f"Expected cri-containerd.apparmor.d (enforce), got {pod_attr!r}"
+            "wait",
+            "--for=jsonpath={.status.phase}=Succeeded",
+            "pod/strict-apparmor-check",
+            "--timeout=60s",
+        ]
+    )
     instance.exec(
         ["k8s", "kubectl", "delete", "pod", "strict-apparmor-check", "--wait=true"]
     )
