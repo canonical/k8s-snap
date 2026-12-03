@@ -13,7 +13,7 @@ Data period: `2026-12` (through `2026-12-03T05:38:24Z`)
 | Period | Runs | Failed jobs | Failure rate | Scheduled green | PR first-pass | Unclassified | M12 fact coverage |
 |---|---:|---:|---|---|---|---|---|
 | 2026-10 | 8 | 318 | 1.7% (n=18222 jobs) | 0.0% (n=8 runs) | n/a | 4.4% (n=318 facts) | 100.0% (n=318 expected failed jobs) |
-| 2026-11 | 5 | 425 | 3.0% (n=14126 jobs) | 0.0% (n=5 runs) | n/a | 9.6% (n=425 facts) | 100.0% (n=425 expected failed jobs) |
+| 2026-11 | 5 | 425 | 3.0% (n=14126 jobs) | 0.0% (n=5 runs) | n/a | 9.4% (n=425 facts) | 100.0% (n=425 expected failed jobs) |
 | 2026-12 | 3 | 48 | 0.6% (n=7773 jobs) | 0.0% (n=3 runs) | n/a | 91.7% (n=48 facts) | 100.0% (n=48 expected failed jobs) |
 
 ## Failure attribution
@@ -28,7 +28,7 @@ Data period: `2026-12` (through `2026-12-03T05:38:24Z`)
 
 These are report metrics, not appendix material: they show whether apparent improvement came from running less.
 
-- M9 unclassified share: 91.7% (n=48 failed job facts) (+82.1 pp)
+- M9 unclassified share: 91.7% (n=48 failed job facts) (+82.3 pp)
 - M11 jobs blocked by failed `Prepare Environment`: 0 across 0 prepare job(s).
 - M12 failed-job fact coverage: 100.0% (n=48 expected failed jobs).
 - M12 log availability among failed job facts: 95.8% (n=48 failed job facts).

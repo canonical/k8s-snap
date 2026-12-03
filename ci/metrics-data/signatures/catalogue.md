@@ -88,9 +88,7 @@
 | `baa0ed1c73cbdc79` | 2 | 2 | external.dependency/snap_store | external-snap-store | active | 2026-10-13T00:05:23Z | 2026-10-15T11:00:17Z | lxd:2 |
 | `f286da8fcade174d` | 2 | 2 | unknown | _unowned_ | active | 2026-11-26T00:02:44Z | 2026-12-03T00:04:02Z | lxd:2 |
 | `0114fa81ec8ad9ae` | 1 | 1 | unknown | _unowned_ | active | 2026-12-03T00:04:02Z | 2026-12-03T00:04:02Z | lxd:1 |
-| `062d20cf83048b49` | 1 | 1 | unknown | _unowned_ | active | 2026-11-25T00:02:45Z | 2026-11-25T00:02:45Z | lxd:1 |
 | `080cc59d6f79599f` | 1 | 1 | unknown | _unowned_ | active | 2026-10-19T00:05:04Z | 2026-10-19T00:05:04Z | lxd:1 |
-| `0a3da64f34765623` | 1 | 1 | unknown | _unowned_ | active | 2026-10-19T00:05:04Z | 2026-10-19T00:05:04Z | lxd:1 |
 | `238e8243f76ddc60` | 1 | 1 | external.dependency/snap_store | external-snap-store | active | 2026-10-13T00:05:23Z | 2026-10-13T00:05:23Z | lxd:1 |
 | `30310dd88ce5a86b` | 1 | 1 | unknown | _unowned_ | active | 2026-11-26T00:02:44Z | 2026-11-26T00:02:44Z | lxd:1 |
 | `338a064e4326070e` | 1 | 1 | product.bug/service_restart | product-service-restarts | active | 2026-10-19T00:05:04Z | 2026-10-19T00:05:04Z | lxd:1 |
@@ -104,10 +102,12 @@
 | `7a7d07a706e36164` | 1 | 1 | unknown | _unowned_ | active | 2026-10-20T00:04:20Z | 2026-10-20T00:04:20Z | lxd:1 |
 | `7c4a0bbf6eec3050` | 1 | 1 | unknown | _unowned_ | active | 2026-10-13T00:05:23Z | 2026-10-13T00:05:23Z | lxd:1 |
 | `7d6a50cfd6936b87` | 1 | 1 | unknown | _unowned_ | active | 2026-10-14T00:04:38Z | 2026-10-14T00:04:38Z | lxd:1 |
+| `8a8179322e40f6ad` | 1 | 1 | external.dependency/pypi | external-pypi | active | 2026-11-25T00:02:45Z | 2026-11-25T00:02:45Z | lxd:1 |
 | `8b9dd86abcd0a895` | 1 | 1 | external.dependency/snap_store | external-snap-store | active | 2026-10-15T11:00:17Z | 2026-10-15T11:00:17Z | lxd:1 |
 | `96e6dfc83ce1e666` | 1 | 1 | unknown | _unowned_ | active | 2026-12-01T00:03:32Z | 2026-12-01T00:03:32Z | lxd:1 |
 | `9752a4b5da618c96` | 1 | 1 | unknown | _unowned_ | active | 2026-12-03T00:04:02Z | 2026-12-03T00:04:02Z | lxd:1 |
 | `98c571d67e23aed8` | 1 | 1 | external.dependency/github | external-github | active | 2026-11-25T00:02:45Z | 2026-11-25T00:02:45Z | lxd:1 |
+| `a05776bd6c3fe80a` | 1 | 1 | unknown | _unowned_ | active | 2026-10-19T00:05:04Z | 2026-10-19T00:05:04Z | lxd:1 |
 | `a934445a5476c39d` | 1 | 1 | product.bug/service_not_active | product-service-should-be-inactive | active | 2026-10-18T00:04:44Z | 2026-10-18T00:04:44Z | lxd:1 |
 | `a9849d4684ceb073` | 1 | 1 | external.dependency/snap_store | external-snap-store | active | 2026-10-13T00:05:23Z | 2026-10-13T00:05:23Z | lxd:1 |
 | `bd6eaa1c1177a033` | 1 | 1 | unknown | _unowned_ | active | 2026-10-20T00:04:20Z | 2026-10-20T00:04:20Z | lxd:1 |
