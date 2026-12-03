@@ -28,6 +28,7 @@ type client struct {
 	// be retained, including the most recent release. Values of 0 or less are
 	// ignored (meaning no limits are imposed).
 	maxHistory int
+	newConfig  func(ctx context.Context, namespace string) (*action.Configuration, error)
 }
 
 // ensure *client implements Client.
@@ -47,6 +48,13 @@ func NewClient(manifestsBaseDir string,
 	}
 }
 
+func (h *client) actionConfiguration(ctx context.Context, namespace string) (*action.Configuration, error) {
+	if h.newConfig != nil {
+		return h.newConfig(ctx, namespace)
+	}
+	return h.newActionConfiguration(ctx, namespace)
+}
+
 func (h *client) newActionConfiguration(ctx context.Context, namespace string) (*action.Configuration, error) {
 	actionConfig := new(action.Configuration)
 
@@ -63,7 +71,7 @@ func (h *client) newActionConfiguration(ctx context.Context, namespace string) (
 func (h *client) Apply(ctx context.Context, c InstallableChart, desired State, values map[string]any) (bool, error) {
 	log := log.FromContext(ctx).WithName("helm").WithValues("chart", c.Name, "desired", desired)
 
-	cfg, err := h.newActionConfiguration(ctx, c.Namespace)
+	cfg, err := h.actionConfiguration(ctx, c.Namespace)
 	if err != nil {
 		return false, fmt.Errorf("failed to create action configuration: %w", err)
 	}
@@ -232,4 +240,50 @@ func sanitizeHelmValues(values map[string]any) (map[string]any, error) {
 	}
 
 	return result, nil
+}
+
+// NewClientWithActionConfig creates a new client with a custom action configuration factory.
+func NewClientWithActionConfig(
+	manifestsBaseDir string,
+	applyTimeout time.Duration,
+	maxHistory int,
+	actionConfig func(ctx context.Context, namespace string) (*action.Configuration, error),
+) Client {
+	return &client{
+		manifestsBaseDir: manifestsBaseDir,
+		timeout:          applyTimeout,
+		maxHistory:       maxHistory,
+		newConfig:        actionConfig,
+	}
+}
+
+// GetDeployedConfig implements Client.
+func (h *client) GetDeployedConfig(ctx context.Context, c InstallableChart) (map[string]any, bool, error) {
+	cfg, err := h.actionConfiguration(ctx, c.Namespace)
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to create action configuration: %w", err)
+	}
+
+	rel, err := cfg.Releases.Deployed(c.Name)
+	if err != nil {
+		if errors.Is(err, driver.ErrNoDeployedReleases) || errors.Is(err, driver.ErrReleaseNotFound) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("failed to get deployed release %s: %w", c.Name, err)
+	}
+
+	if rel == nil || rel.Info == nil || rel.Info.Status != releasepkg.StatusDeployed {
+		return nil, false, nil
+	}
+
+	rawConfig := rel.Config
+	if len(rawConfig) == 0 {
+		rawConfig = map[string]any{}
+	}
+	cloned, err := cloneMap(rawConfig)
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to clone release config: %w", err)
+	}
+
+	return cloned, true, nil
 }
