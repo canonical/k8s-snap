@@ -308,6 +308,55 @@ FAILED tests/test_smoke.py::test_smoke - AssertionError: bad
             second.replace("exit code 2", "exit code <x>"),
         )
 
+    def test_causes_behind_generic_tool_verdicts_reach_the_excerpt(self) -> None:
+        git = """##[group]Run actions/checkout@v4
+##[error]fatal: unable to access 'URL': gnutls_handshake() failed: TLS
+##[error]The process '/usr/bin/git' failed with exit code 128
+""".replace("URL", "https://github.com/canonical/k8s-snap/")
+        pip = """##[group]Run tox -e integration
+WARNING: Retrying (Retry(total=0)) after connection broken by 'SSLError(...)': /simple/coverage/
+ERROR: Could not find a version that satisfies the requirement coverage==7.2.5 (from versions: none)
+ERROR: No matching distribution found for coverage==7.2.5
+Could not fetch URL https://pypi.org/simple/coverage/: There was a problem confirming the ssl certificate
+##[error]Process completed with exit code 1.
+"""
+
+        self.assertIn("gnutls_handshake() failed", extract(git).text)
+        self.assertEqual(extract(git).source, "error-marker")
+        self.assertTrue(
+            extract(pip).text.startswith("Could not fetch URL https://pypi.org/")
+        )
+
+    def test_lxd_harness_stderr_repr_supplies_the_cause(self) -> None:
+        log = """
+=== ERRORS ===
+____ ERROR at setup of test_version_upgrades ____
+Traceback (most recent call last):
+  File "/home/runner/work/k8s-snap/k8s-snap/tests/integration/tests/conftest.py", line 9, in instances
+    h.send_file(instance, src, dst)
+subprocess.CalledProcessError: Command '['lxc', 'file', 'push', '/tmp/a', 'i/tmp/a']' returned non-zero exit status 1.
+------ Captured log setup ------
+2026-10-19 01:08:50 DEBUG Execute command lxc file push /tmp/a i/tmp/a (kwargs={})
+2026-10-19 01:08:51 ERROR command {e.cmd} failed
+2026-10-19 01:08:51 ERROR   e.returncode=1
+2026-10-19 01:08:51 ERROR   e.stdout.decode()='\\rPushing /tmp/a: 100%'
+2026-10-19 01:08:51 ERROR   e.stderr.decode()='Error: read unix SOCK: read: connection reset by peer\\n'
+=== short test summary info ===
+""".replace("SOCK", "@->/proc/self/fd/23/forkfile.sock")
+        other_fd = log.replace("/fd/23/", "/fd/31/")
+
+        excerpt = extract(log).text
+
+        self.assertTrue(
+            excerpt.endswith(
+                "\nstderr: Error: read unix @->/proc/self/fd/23/forkfile.sock: "
+                "read: connection reset by peer"
+            )
+        )
+        self.assertEqual(
+            fingerprint(log).signature_id, fingerprint(other_fd).signature_id
+        )
+
     def test_normalise_folds_polled_command_output(self) -> None:
         def poll(output: str) -> str:
             return (

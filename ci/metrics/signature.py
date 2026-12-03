@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import re
 from dataclasses import dataclass
@@ -14,8 +15,8 @@ from metrics.scrub import scrub
 
 # Bumping either version changes signature IDs; `fetch-logs --reextract`
 # migrates stored jobs whose logs are still retained.
-NORMALISER_VERSION = 4
-EXTRACTOR_VERSION = 3
+NORMALISER_VERSION = 5
+EXTRACTOR_VERSION = 4
 MAX_EXCERPT_BYTES = 4096
 SIGNATURE_LENGTH = 16
 
@@ -34,7 +35,9 @@ _LOG_RECORD = re.compile(
     r"^\d{4}-\d{2}-\d{2} [\d:,.]+\s+\[?\s*[A-Z]+\]?\s+(?P<message>.*)$"
 )
 _EXECUTE_RECORD = re.compile(r"^Execute command ")
-_STDERR_RECORD = re.compile(r"^stderr=(?P<text>.*)$")
+# util.run and Retriable log "stderr=<text>"; the LXD harness's push_file
+# logs the Python repr instead: "e.stderr.decode()='Error: ...'".
+_STDERR_RECORD = re.compile(r"^(?:stderr|e\.stderr\.decode\(\))=(?P<text>.*)$")
 _STEP_HEADER = re.compile(r"^##\[group\]Run ")
 _FAILURES_HEADER = re.compile(r"^=+\s*FAILURES\s*=+$")
 _ERRORS_HEADER = re.compile(r"^=+\s*ERRORS\s*=+$")
@@ -51,7 +54,8 @@ _SUMMARY_LINE = re.compile(r"^(?:FAILED|ERROR)\s+\S+")
 _ERROR_MARKER = re.compile(r"^##\[error\]")
 # Wrapper verdicts that say *that* a step failed, never *why*.
 _GENERIC_ERROR = re.compile(
-    r"^##\[error\](?:Process completed with exit code \d+|Failed after \d+ attempts)\.?$"
+    r"^##\[error\](?:Process completed with exit code \d+|Failed after \d+ attempts"
+    r"|The process '[^']+' failed with exit code \d+)\.?$"
 )
 # Error-shaped lines tools print before a generic wrapper verdict: apt `E:`,
 # CLI `Error:`/`fatal:`, Python exception lines, make and subprocess failures.
@@ -60,6 +64,7 @@ _DIAGNOSTIC_LINE = re.compile(
     r"|(?:error|fatal|panic|Error|Fatal|ERROR|FATAL)(?:\[\w+\])?: \S"
     r"|[A-Za-z_][\w.]*(?:Error|Exception|Timeout)\b:? "
     r"|make: \*\*\* "
+    r"|Could not fetch URL \S+: \S"
     r"|Command '.+' returned non-zero exit status \d+)"
 )
 _NON_DIAGNOSTIC = re.compile(r"^(?:ERROR|Error): Exception:?$")
@@ -105,6 +110,7 @@ _NORMALISERS: Tuple[Tuple[re.Pattern[str], str], ...] = (
     # after it names the failing file and must survive.
     (re.compile(r"/home/runner/work/[\w.-]+/[\w.-]+"), "<workspace>"),
     (re.compile(r"/home/ubuntu/actions-runner/_work/[\w.-]+/[\w.-]+"), "<workspace>"),
+    (re.compile(r"/proc/self/fd/\d+"), "/proc/self/fd/<n>"),
     (re.compile(r"\bpython3\.\d+\b"), "python3.<n>"),
     (re.compile(r"\bline \d+\b"), "line <n>"),
     (re.compile(r"\b\d+(\s+restarts?\b)"), r"<n>\1"),
@@ -236,6 +242,19 @@ def _captured(block: Tuple[str, ...], stream: str, phase: str) -> Tuple[str, ...
     return tuple(out)
 
 
+def _unrepr(text: str) -> str:
+    """Decode a logged Python string repr; return anything else unchanged."""
+
+    if len(text) >= 2 and text[0] in "'\"" and text[-1] == text[0]:
+        try:
+            value = ast.literal_eval(text)
+        except (ValueError, SyntaxError):
+            return text
+        if isinstance(value, str):
+            return value
+    return text
+
+
 def _last_command_stderr(records: Tuple[str, ...]) -> Optional[Tuple[str, ...]]:
     """Return the stderr the harness logged for the last command it executed.
 
@@ -257,7 +276,7 @@ def _last_command_stderr(records: Tuple[str, ...]) -> Optional[Tuple[str, ...]]:
         stderr = record and _STDERR_RECORD.match(record.group("message"))
         if not stderr:
             continue
-        text = [stderr.group("text")]
+        text = [_unrepr(stderr.group("text"))]
         continuation = index + 1
         for line in records[continuation:]:
             if _LOG_RECORD.match(line.strip()):
