@@ -242,12 +242,43 @@ class RollupReportTest(unittest.TestCase):
         )
 
         self.assertIn("CI failure digest", digest)
-        self.assertIn("Attribution and delta", digest)
+        self.assertIn("**1 of 10 CI jobs failed in October 2026 (10.0%)**", digest)
         self.assertIn("[Full report and signature catalogue]", digest)
         self.assertLess(
-            digest.index("Attribution and delta"),
+            digest.index("CI jobs failed"),
             digest.index("Full report and signature catalogue"),
         )
+
+    def test_digest_says_what_changed_in_plain_words(self) -> None:
+        conn = _db()
+        _insert_run(
+            conn,
+            90,
+            jobs_total=10,
+            jobs_success=7,
+            jobs_failure=3,
+            started_at="2026-09-12T00:00:00Z",
+        )
+        _insert_run(
+            conn,
+            100,
+            jobs_total=1000,
+            jobs_success=990,
+            jobs_failure=10,
+            started_at="2026-10-12T00:00:00Z",
+        )
+        _insert_signature(conn, "1111111111111111", 1001)
+        _insert_failed_job(conn, 100, 1001, "1111111111111111")
+
+        digest = render_digest_markdown(derive_rollups(conn))
+
+        self.assertIn(
+            "**10 of 1,000 CI jobs failed in October 2026 (1.0%)**, "
+            "down from 30.0% in September 2026.",
+            digest,
+        )
+        self.assertIn("Where they come from: 1 product bug.", digest)
+        self.assertNotIn("pp", digest)
 
     def test_digest_handles_no_data_and_no_report_url(self) -> None:
         digest = render_digest_markdown([])
@@ -398,8 +429,7 @@ class RollupReportTest(unittest.TestCase):
         )
 
         self.assertIn("Open CI-filed issues", report)
-        self.assertIn("#7", report)
-        self.assertIn("`1111111111111111`", report)
+        self.assertIn("| #7 | a CI job: exemplar | product bug | 4 |", report)
 
     def test_report_renders_no_open_issues_fallback(self) -> None:
         report = render_latest_markdown([derive_rollup(_db(), "2026-10")], [])
@@ -415,10 +445,16 @@ class RollupReportTest(unittest.TestCase):
         digest = render_digest_markdown(
             derive_rollups(conn),
             open_issue_rows=open_issue_backlog(conn, now="2026-10-12T00:00:00Z"),
+            repo="canonical/k8s-snap",
         )
 
-        self.assertIn("Open CI-filed issues", digest)
-        self.assertIn("#7", digest)
+        self.assertIn("**Open CI issues (1)**", digest)
+        # Mattermost does not link a bare #7, so the digest links absolutely.
+        self.assertIn(
+            "| [#7](https://github.com/canonical/k8s-snap/issues/7) | "
+            "a CI job: exemplar | product bug |",
+            digest,
+        )
 
 
 if __name__ == "__main__":

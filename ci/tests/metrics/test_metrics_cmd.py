@@ -178,7 +178,7 @@ class MetricsCommandTest(unittest.TestCase):
             payload = json.loads(stdout.getvalue().splitlines()[0])
             post.assert_called_once_with("https://mattermost.invalid/hooks/x", payload)
             self.assertIn("text", payload)
-            self.assertIn("Attribution and delta", payload["text"])
+            self.assertIn("CI jobs failed in October 2026", payload["text"])
             self.assertIn(
                 "https://github.com/canonical/k8s-snap/blob/ci-metrics/"
                 "ci/metrics-data/reports/latest.md",

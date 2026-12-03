@@ -5,9 +5,11 @@
 
 from __future__ import annotations
 
+import calendar
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
+from metrics import describe
 from metrics.rollup import (
     PER_SUBSTRATE,
     delta,
@@ -92,12 +94,13 @@ def render_digest_markdown(
     rollups: Sequence[Dict[str, Any]],
     report_url: Optional[str] = None,
     open_issue_rows: Optional[Sequence[Dict[str, Any]]] = None,
+    repo: Optional[str] = None,
 ) -> str:
-    """Render the short Mattermost digest body: attribution and delta first.
+    """Render the Mattermost digest: a few plain sentences and the open issues.
 
-    This is deliberately smaller than ``render_latest_markdown`` — a chat digest
-    is read in seconds, not reviewed like the committed report — but it reuses
-    the same attribution-and-delta section so the two never drift apart.
+    A chat digest is read in seconds, so it says what changed in words and
+    leaves the metric definitions to the committed report. Issue links are
+    absolute because Mattermost does not link a bare ``#123``.
     """
 
     lines: List[str] = ["#### CI failure digest", ""]
@@ -107,17 +110,59 @@ def render_digest_markdown(
 
     latest = rollups[-1]
     previous = rollups[-2] if len(rollups) > 1 else None
-    lines.append(f"Data period: `{latest['period']}`")
+    lines.extend(_digest_overview(latest, previous))
     lines.append("")
-    lines.extend(_attribution_and_delta(latest, previous))
-    lines.append("")
+    issue_url = f"https://github.com/{repo}/issues/{{number}}" if repo else None
+    count = len(open_issue_rows or [])
     lines.extend(
-        _open_issues_section(open_issue_rows, heading="#### Open CI-filed issues")
+        _open_issues_section(
+            open_issue_rows,
+            heading=f"**Open CI issues ({count})**",
+            issue_url=issue_url,
+        )
     )
     if report_url:
         lines.append("")
         lines.append(f"[Full report and signature catalogue]({report_url})")
     return "\n".join(lines) + "\n"
+
+
+def _period_name(period: str) -> str:
+    try:
+        year, month = (int(part) for part in period.split("-", 1))
+        return f"{calendar.month_name[month]} {year}"
+    except (ValueError, IndexError):
+        return period
+
+
+def _digest_overview(
+    latest: Dict[str, Any], previous: Optional[Dict[str, Any]]
+) -> List[str]:
+    total = int(latest.get("jobs_total") or 0)
+    failed = int(latest.get("jobs_failure") or 0)
+    rate = latest.get("m3_job_failure_rate")
+    sentence = (
+        f"**{failed:,} of {total:,} CI jobs failed in "
+        f"{_period_name(str(latest.get('period', '')))}"
+    )
+    sentence += f" ({rate:.1f}%)**" if rate is not None else "**"
+    before = previous.get("m3_job_failure_rate") if previous else None
+    if previous and before is not None and rate is not None:
+        trend = "down" if rate < before else "up" if rate > before else "unchanged"
+        sentence += (
+            f", {trend} from {before:.1f}% in "
+            f"{_period_name(str(previous.get('period', '')))}"
+        )
+    lines = [sentence + "."]
+    classes = _ranked_classes(latest.get("m3_by_class") or {})
+    if classes:
+        parts = [
+            f"{int(payload['count'])} "
+            f"{describe.class_name(name, int(payload['count']))}"
+            for name, payload in classes[:4]
+        ]
+        lines += ["", "Where they come from: " + " · ".join(parts) + "."]
+    return lines
 
 
 def render_catalogue_markdown(catalogue: Sequence[Dict[str, Any]]) -> str:
@@ -200,33 +245,53 @@ def _attribution_and_delta(
 
 
 def _open_issues_section(
-    rows: Optional[Sequence[Dict[str, Any]]], heading: str = "## Open CI-filed issues"
+    rows: Optional[Sequence[Dict[str, Any]]],
+    heading: str = "## Open CI-filed issues",
+    issue_url: Optional[str] = None,
 ) -> List[str]:
     """Render the open-issue-bridge backlog, oldest first, with age in days.
 
     Surfaces anything the bridge has filed and not yet closed, so nothing sits
     untriaged indefinitely (delivery plan, Movement 3, "Closing the loop").
+    ``issue_url`` is a format string with ``{number}``, for renderers that do
+    not link ``#123`` themselves.
     """
 
     lines = [heading, ""]
     if not rows:
         lines.append("_No open CI-filed issues._")
         return lines
-    lines.append("| Issue | Signature | Substrate | Class | Age (days) | Occurrences |")
-    lines.append("|---|---|---|---|---:|---:|")
+    lines.append("| Issue | What is failing | Type | Failures | Open for |")
+    lines.append("|---|---|---|---:|---|")
     for row in rows:
+        number = row["issue_number"]
+        link = (
+            f"[#{number}]({issue_url.format(number=number)})"
+            if issue_url
+            else f"#{number}"
+        )
+        what = describe.describe(
+            row.get("tests") or [], row.get("exemplar_excerpt") or ""
+        )
         age = row.get("age_days")
         lines.append(
-            "| #{number} | `{signature}` | {substrate} | `{klass}` | {age} | {occurrences} |".format(
-                number=row["issue_number"],
-                signature=row["signature_id"],
-                substrate=row.get("substrate") or "*",
-                klass=row.get("failure_class") or "unknown",
-                age=age if age is not None else "n/a",
+            "| {link} | {what} | {klass} | {occurrences} | {age} |".format(
+                link=link,
+                what=what.replace("|", "\\|"),
+                klass=describe.class_name(row.get("failure_class") or "unknown"),
                 occurrences=row.get("last_reported_occurrences", 0),
+                age=_age(age),
             )
         )
     return lines
+
+
+def _age(days: Optional[int]) -> str:
+    if days is None:
+        return "n/a"
+    if days == 0:
+        return "today"
+    return "1 day" if days == 1 else f"{days} days"
 
 
 def _headline_table(rollups: Sequence[Dict[str, Any]]) -> List[str]:

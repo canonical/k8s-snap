@@ -25,7 +25,9 @@ from typing import (
     Tuple,
 )
 
+from . import describe
 from .gh import DEFAULT_API_ROOT, DEFAULT_REPO
+from .ingest import parse_job_name
 from .scrub import find_secrets, scrub
 
 if TYPE_CHECKING:
@@ -106,6 +108,8 @@ class Candidate:
     matrix_cells: Tuple[str, ...]
     test_selectors: Tuple[str, ...]
     source_paths: Tuple[str, ...]
+    # (started_at, job_name, job_url) for each failed job, newest first.
+    failures: Tuple[Tuple[str, str, str], ...] = ()
 
     @property
     def idempotency_key(self) -> str:
@@ -129,6 +133,7 @@ class BridgeResult:
     closed_upstream: Tuple[int, ...] = ()
     reopened_upstream: Tuple[int, ...] = ()
     closed_quiet: Tuple[int, ...] = ()
+    updated: Tuple[int, ...] = ()
     skipped: Tuple[str, ...] = ()
     dry_run: Tuple[str, ...] = ()
 
@@ -380,8 +385,10 @@ def _issue_labels(candidate: Candidate) -> Tuple[str, ...]:
 
 
 def _issue_title(candidate: Candidate) -> str:
-    kind = "product bug" if candidate.failure_class == "product.bug" else "test bug"
-    return f"CI {kind}: {candidate.signature_id} on {candidate.substrate}"
+    kind = describe.class_name(candidate.failure_class)
+    return f"CI {kind}: " + describe.describe(
+        candidate.test_selectors, candidate.exemplar_excerpt
+    )
 
 
 def _bullet_list(values: Sequence[str], limit: int = 8) -> str:
@@ -395,71 +402,190 @@ def _bullet_list(values: Sequence[str], limit: int = 8) -> str:
     return "\n".join(lines)
 
 
+def _date(value: str) -> str:
+    return value[:10] if value else "?"
+
+
+def _cell(job_name: str) -> str:
+    parsed = parse_job_name(job_name)
+    parts = [parsed.os, parsed.arch, parsed.channel]
+    return " / ".join(part for part in parts if part) or job_name
+
+
+def _run_url(job_url: str) -> str:
+    return job_url.split("/job/", 1)[0]
+
+
+def _reproduction(candidate: Candidate) -> List[str]:
+    """Steps to run the newest failing matrix cell from a checkout."""
+
+    newest = candidate.failures[0] if candidate.failures else None
+    parsed = parse_job_name(newest[1]) if newest else None
+    lines: List[str] = []
+    if parsed and parsed.test_nodeid:
+        where = ", ".join(
+            f"{label} `{value}`"
+            for label, value in (
+                ("OS", parsed.os),
+                ("arch", parsed.arch),
+                ("channel", parsed.channel),
+                ("substrate", candidate.substrate),
+            )
+            if value
+        )
+        env = [f"TEST_SUBSTRATE={candidate.substrate or 'lxd'}"]
+        if parsed.os:
+            env.append(f"TEST_LXD_IMAGE={parsed.os}")
+        env.append('TEST_SNAP="$PWD/../../k8s.snap"')
+        lines += [
+            f"The newest failure ran `{parsed.test_nodeid}` with {where}. "
+            "To run the same test from a checkout of this repository"
+            + (f" on an {parsed.arch} machine:" if parsed.arch else ":"),
+            "",
+            "```bash",
+            f"snap download k8s --channel={parsed.channel or 'latest/edge'} "
+            "--basename=k8s",
+            "cd tests/integration",
+            " ".join(env) + " \\",
+            f"  tox -e integration -- '{parsed.test_nodeid}'",
+            "```",
+            "",
+        ]
+    else:
+        lines += ["Re-run one of the failed jobs below.", ""]
+    if candidate.failures:
+        lines += [
+            "Newest failures. Each job uploaded an inspection report: open "
+            "the run's **Artifacts** and download `inspection-reports-…`.",
+            "",
+            "| Date | Matrix cell | Job log | Inspection report |",
+            "|---|---|---|---|",
+        ]
+        for started_at, job_name, url in candidate.failures[:5]:
+            lines.append(
+                f"| {_date(started_at)} | {_cell(job_name)} | [log]({url}) | "
+                f"[artifacts]({_run_url(url)}#artifacts) |"
+            )
+        if len(candidate.failures) > 5:
+            lines.append(f"\n…and {len(candidate.failures) - 5} more failed jobs.")
+    return lines
+
+
+def _context_json(candidate: Candidate) -> str:
+    payload = {
+        "signature": candidate.signature_id,
+        "substrate": candidate.substrate,
+        "failure_class": candidate.failure_class,
+        "rule": candidate.rule_id,
+        "confidence": round(candidate.confidence, 2),
+        "occurrences": candidate.occurrences,
+        "runs": candidate.runs_seen,
+        "first_seen": candidate.first_seen,
+        "last_seen": candidate.last_seen,
+        "retry_outcome": "flaky" if candidate.flaky else "systemic",
+        "tests": list(candidate.test_selectors),
+        "source_paths": list(candidate.source_paths),
+        "failures": [
+            {"started_at": s, "job": j, "url": u} for s, j, u in candidate.failures[:20]
+        ],
+    }
+    return json.dumps(payload, indent=2)
+
+
 def _issue_body(candidate: Candidate) -> str:
+    """Render an issue in the bug-report form's sections.
+
+    The headings match .github/ISSUE_TEMPLATE/bug_report.yaml, which is also
+    what the triage bot parses, so it finds the reproduction steps and the
+    failing evidence instead of asking the reporter for them.
+    """
+
+    kind = describe.class_name(candidate.failure_class)
+    retry = (
+        "Re-running the job sometimes made it pass, so it may be flaky."
+        if candidate.flaky
+        else "Re-running the job did not make it pass."
+    )
+    tests = ", ".join(f"`{t}`" for t in candidate.test_selectors[:3]) or "the job"
+    if len(candidate.test_selectors) > 3:
+        tests += f" and {len(candidate.test_selectors) - 3} more"
+    owner = describe.FIX_OWNERS.get(candidate.failure_class, "unknown")
     lines = [
         issue_marker(candidate.signature_id, candidate.substrate),
         "",
-        "## Summary",
+        "### Summary",
         "",
-        f"The CI metrics bridge found a recurring `{candidate.failure_class}` "
-        f"signature in the `{candidate.substrate}` substrate.",
+        f"**{describe.describe(candidate.test_selectors, candidate.exemplar_excerpt)}**",
         "",
-        "Opening this issue triggers the cheap triage classifier only. A "
-        "maintainer must comment `/triage` or `/reproduce` before the "
-        "self-hosted reproduction pipeline runs.",
+        f"This failed **{candidate.occurrences} times in {candidate.runs_seen} CI "
+        f"runs** between {_date(candidate.first_seen)} and "
+        f"{_date(candidate.last_seen)}, across {candidate.configs_affected} matrix "
+        f"cells on `{candidate.substrate}`. {retry} CI classifies it as a "
+        f"**{kind}**.",
         "",
-        "## Evidence",
-        "",
-        f"- Signature: `{candidate.signature_id}`",
-        f"- Substrate: `{candidate.substrate}`",
-        f"- Class: `{candidate.failure_class}`",
-        f"- Rule: `{candidate.rule_id}` (confidence {candidate.confidence:.2f})",
-        f"- Rule notes: {candidate.rule_notes}",
-        f"- First seen: {candidate.first_seen}",
-        f"- Last seen: {candidate.last_seen}",
-        f"- Occurrences: {candidate.occurrences}",
-        f"- Runs seen: {candidate.runs_seen}",
-        f"- Affected tests: {candidate.tests_affected}",
-        f"- Affected matrix cells: {candidate.configs_affected}",
-        f"- Retry outcome: {'flaky' if candidate.flaky else 'systemic'}",
-        "",
-        "## Matrix cells",
-        "",
-        _bullet_list(candidate.matrix_cells),
-        "",
-        "## Failing selectors",
-        "",
-        _bullet_list(candidate.test_selectors),
-        "",
-        "## Source paths",
-        "",
-        _bullet_list(candidate.source_paths),
-        "",
-        "## Runs",
-        "",
-        _bullet_list(candidate.run_urls),
-        "",
-        "## Scrubbed exemplar excerpt",
+        "What the failing job logged:",
         "",
         "```text",
         candidate.exemplar_excerpt,
         "```",
+        "",
+        "### What Should Happen Instead?",
+        "",
+        f"{tests} should pass on every matrix cell.",
+        "",
+        "### Reproduction Steps",
+        "",
+        *_reproduction(candidate),
+        "",
+        "### System information",
+        "",
+        f"- Substrate: `{candidate.substrate}`",
+        f"- Failing matrix cells (OS / arch / channel), {len(candidate.matrix_cells)}:",
+        *[f"  - {cell}" for cell in sorted(map(_cell, candidate.matrix_cells))[:10]],
+        *(
+            [f"  - …and {len(candidate.matrix_cells) - 10} more"]
+            if len(candidate.matrix_cells) > 10
+            else []
+        ),
+        f"- Tests: {tests}",
+        "",
+        "### Can you suggest a fix?",
+        "",
+        f"The fix most likely belongs in {owner}. Classification rule "
+        f"`{candidate.rule_id}` (confidence {candidate.confidence:.1f}): "
+        f"{candidate.rule_notes or 'no notes.'}",
+        "",
+        "### CI metrics context",
+        "",
+        "<details>",
+        "<summary>Machine-readable context</summary>",
+        "",
+        "```json",
+        _context_json(candidate),
+        "```",
+        "",
+        "</details>",
+        "",
+        "---",
+        "_Filed by the CI metrics pipeline (`ci/metrics`). The counts above are "
+        "refreshed when the failure recurs. Opening this issue runs only the "
+        "triage bot's classifier; a maintainer comment `/triage` or `/reproduce` "
+        "starts its reproduction pipeline._",
     ]
     return _safe_body("\n".join(lines))
 
 
 def _comment_body(candidate: Candidate, reason: str) -> str:
     lines = [
-        f"CI metrics saw this signature again ({reason}).",
+        f"**Seen again** ({reason}): now {candidate.occurrences} failures in "
+        f"{candidate.runs_seen} runs, most recently on {_date(candidate.last_seen)}.",
         "",
-        f"- Signature: `{candidate.signature_id}`",
-        f"- Substrate: `{candidate.substrate}`",
-        f"- Occurrences now recorded: {candidate.occurrences}",
-        f"- Runs seen: {candidate.runs_seen}",
-        f"- Last seen: {candidate.last_seen}",
-        "",
-        "Newest runs:",
-        _bullet_list(candidate.run_urls, limit=3),
+        "| Date | Matrix cell | Job log |",
+        "|---|---|---|",
+        *[
+            f"| {_date(s)} | {_cell(j)} | [log]({u}) |"
+            for s, j, u in candidate.failures[:3]
+        ],
     ]
     return _safe_body("\n".join(lines))
 
@@ -849,6 +975,8 @@ def _candidate_rows(
                json_group_array(DISTINCT job_name) AS matrix_cells,
                json_group_array(DISTINCT nodeid) AS test_selectors,
                json_group_array(DISTINCT source_path) AS source_paths,
+               json_group_array(json_array(started_at, job_name, html_url))
+                   AS failures,
                EXISTS (
                    SELECT 1 FROM v_flakes vf
                    JOIN configs fcfg ON fcfg.config_id = vf.config_id
@@ -891,11 +1019,39 @@ def _candidate_rows(
             matrix_cells=_json_list(row[11]),
             test_selectors=_json_list(row[12]),
             source_paths=_json_list(row[13]),
-            flaky=bool(row[14]),
+            failures=_failures(row[14]),
+            flaky=bool(row[15]),
             rule_id=rule_id,
             confidence=float(class_row[1] if class_row[1] is not None else 0.0),
             rule_notes=(rule_notes or {}).get(rule_id, ""),
         )
+
+
+def _failures(raw: Optional[str]) -> Tuple[Tuple[str, str, str], ...]:
+    items = []
+    for item in json.loads(raw or "[]"):
+        if isinstance(item, list) and len(item) == 3:
+            items.append(tuple(str(value or "") for value in item))
+    return tuple(sorted(set(items), key=lambda item: (item[0], item[2]), reverse=True))
+
+
+def _spread_by_rule(candidates: Iterable[Candidate]) -> List[Candidate]:
+    """Put the first candidate of each rule ahead of the rest, order kept.
+
+    A daily budget spent on two signatures of one rule (the same bug on amd64
+    and arm64, say) files the same problem twice and leaves others unfiled.
+    """
+
+    first: List[Candidate] = []
+    rest: List[Candidate] = []
+    seen = set()
+    for candidate in candidates:
+        if candidate.rule_id in seen:
+            rest.append(candidate)
+        else:
+            seen.add(candidate.rule_id)
+            first.append(candidate)
+    return first + rest
 
 
 def _candidate_tested_commits(
@@ -1129,8 +1285,14 @@ def open_issues(
     quiet_close_days: int = DEFAULT_QUIET_CLOSE_DAYS,
     quiet_close_min_runs: int = DEFAULT_QUIET_CLOSE_MIN_RUNS,
     rule_notes: Optional[Dict[str, str]] = None,
+    refresh_bodies: bool = False,
 ) -> BridgeResult:
-    """Open or update GitHub issues for eligible signature/substrate pairs."""
+    """Open or update GitHub issues for eligible signature/substrate pairs.
+
+    An open issue's title and body are re-rendered when its failure count has
+    changed since the last update, or for every open issue with
+    ``refresh_bodies`` (after the issue format changes).
+    """
 
     conn.row_factory = sqlite3.Row
     now = _utc_now()
@@ -1139,6 +1301,7 @@ def open_issues(
     adopted: List[int] = []
     reopened: List[int] = []
     commented: List[int] = []
+    updated: List[int] = []
     skipped: List[str] = []
     dry_run_actions: List[str] = []
     synced = SyncResult()
@@ -1161,12 +1324,15 @@ def open_issues(
 
     budget_remaining = max(0, daily_budget - _today_opened_count(conn, now))
 
-    for candidate in _candidate_rows(
-        conn,
-        min_occurrences=min_occurrences,
-        min_runs=min_runs,
-        rule_notes=rule_notes,
-    ):
+    candidates = _spread_by_rule(
+        _candidate_rows(
+            conn,
+            min_occurrences=min_occurrences,
+            min_runs=min_runs,
+            rule_notes=rule_notes,
+        )
+    )
+    for candidate in candidates:
         if not MARKER_SUBSTRATE_RE.fullmatch(candidate.substrate):
             # An unparsed substrate cannot carry a verifiable marker; filing it
             # would orphan the issue and duplicate it next run. Leave it to M9.
@@ -1174,6 +1340,25 @@ def open_issues(
             continue
         row = _recorded_issue(conn, candidate.signature_id, candidate.substrate)
         if row is not None and row["issue_state"] in ("open", "claiming"):
+            stale = row["last_reported_occurrences"] != candidate.occurrences
+            if (
+                row["issue_state"] == "open"
+                and row["issue_number"] is not None
+                and (stale or refresh_bodies)
+            ):
+                number = int(row["issue_number"])
+                if dry_run:
+                    dry_run_actions.append(f"would update issue {number}")
+                    continue
+                client.edit_issue(
+                    number, title=_issue_title(candidate), body=_issue_body(candidate)
+                )
+                conn.execute(
+                    "UPDATE issues SET last_reported_occurrences = ? WHERE claim_id = ?",
+                    (candidate.occurrences, row["claim_id"]),
+                )
+                updated.append(number)
+                continue
             skipped.append(f"{candidate.idempotency_key}: already tracked")
             continue
         if row is not None and _resolved_in_cooldown(row, now, resolved_cooldown_days):
@@ -1304,6 +1489,7 @@ def open_issues(
         closed_upstream=synced.closed,
         reopened_upstream=synced.reopened,
         closed_quiet=closed_quiet,
+        updated=tuple(updated),
         skipped=tuple(skipped),
         dry_run=tuple(dry_run_actions),
     )

@@ -525,8 +525,157 @@ class IssueBridgeTest(unittest.TestCase):
         self.assertEqual(len(result.created), 1)
         self.assertIn("substrate/lxd", client.created[0]["requested_labels"])
         self.assertNotIn("substrate/multipass", client.created[0]["requested_labels"])
-        self.assertIn("- Occurrences: 3", client.created[0]["body"])
+        self.assertIn("**3 times in 2 CI runs**", client.created[0]["body"])
         self.assertNotIn("multipass job", client.created[0]["body"])
+
+    def test_issue_uses_bug_form_sections_with_reproduction_steps(self) -> None:
+        conn = _db()
+        _insert_candidate(
+            conn,
+            "1212121212121212",
+            "lxd",
+            excerpt="subprocess.CalledProcessError: Command '['lxc', 'shell', 'i', "
+            "'--', 'bash', '-c', 'k8s status --wait-ready']' returned non-zero exit "
+            "status 1.\nstderr: Error: Failed to retrieve the cluster status.",
+        )
+        conn.execute(
+            "UPDATE jobs SET job_name = "
+            "'Integration (ubuntu:24.04, arm64, 1.36-classic/edge) / ' || "
+            "(SELECT nodeid FROM tests WHERE tests.test_id = jobs.test_id)"
+        )
+        conn.execute("DELETE FROM jobs WHERE job_id > 1")
+        client = FakeIssueClient()
+
+        with conn:
+            open_issues(
+                conn,
+                client,
+                dry_run=False,
+                issue_author="ci-bot",
+                min_occurrences=1,
+                min_runs=1,
+            )
+
+        issue = client.created[0]
+        self.assertEqual(
+            issue["title"],
+            "CI product bug: `test_1`: `k8s status --wait-ready` exited 1: "
+            "Error: Failed to retrieve the cluster status.",
+        )
+        body = issue["body"]
+        # The triage bot parses exactly these headings (bug_report.yaml labels).
+        for heading in (
+            "### Summary",
+            "### What Should Happen Instead?",
+            "### Reproduction Steps",
+            "### System information",
+            "### Can you suggest a fix?",
+        ):
+            self.assertIn(f"\n{heading}\n", body)
+        self.assertLess(body.index("### Summary"), body.index("### Reproduction Steps"))
+        self.assertIn(
+            "snap download k8s --channel=1.36-classic/edge --basename=k8s", body
+        )
+        self.assertIn(
+            "TEST_SUBSTRATE=lxd TEST_LXD_IMAGE=ubuntu:24.04 "
+            'TEST_SNAP="$PWD/../../k8s.snap"',
+            body,
+        )
+        self.assertIn("tox -e integration -- 'tests/test_lxd.py::test_1'", body)
+        self.assertIn("on an arm64 machine", body)
+        self.assertIn(
+            "| ubuntu:24.04 / arm64 / 1.36-classic/edge | "
+            "[log](https://example.invalid/runs/100/jobs/1) | "
+            "[artifacts](https://example.invalid/runs/100/jobs/1#artifacts) |",
+            body,
+        )
+        self.assertIn('"signature": "1212121212121212"', body)
+        self.assertIn("the product: k8s-snap, k8sd or a bundled component", body)
+
+    def test_open_issue_is_refreshed_when_failures_grow(self) -> None:
+        conn = _db()
+        _insert_candidate(conn, "1313131313131313", "lxd")
+        client = FakeIssueClient()
+        with conn:
+            open_issues(conn, client, dry_run=False, issue_author="ci-bot")
+        number = client.created[0]["number"]
+        client.lookup_issues = list(client.created)
+
+        with conn:
+            unchanged = open_issues(conn, client, dry_run=False, issue_author="ci-bot")
+        self.assertEqual(unchanged.updated, ())
+
+        conn.execute("""
+            INSERT INTO runs (
+                run_id, attempt, workflow_id, completed_at, conclusion, jobs_total,
+                jobs_success, jobs_failure, jobs_skipped, jobs_cancelled,
+                runner_minutes_total, runner_minutes_failed, ingest_version
+            ) VALUES (300, 1, 1, '2026-10-13T00:00:00Z', 'failure', 1, 0, 1, 0, 0,
+                      1.0, 1.0, 1)
+            """)
+        conn.execute("""
+            INSERT INTO jobs (
+                job_id, run_id, attempt, config_id, test_id, job_name, html_url,
+                tested_revision, signature_id
+            )
+            SELECT job_id + 100, 300, 1, config_id, test_id, job_name,
+                   html_url || '-again', tested_revision, signature_id
+            FROM jobs
+            """)
+        with conn:
+            grown = open_issues(conn, client, dry_run=False, issue_author="ci-bot")
+
+        self.assertEqual(grown.updated, (number,))
+        fields = [f for n, f in client.edits if n == number and "body" in f][-1]
+        self.assertIn("**6 times in 3 CI runs**", fields["body"])
+        self.assertTrue(fields["title"].startswith("CI product bug: "))
+
+    def test_refresh_bodies_rerenders_every_open_issue(self) -> None:
+        conn = _db()
+        _insert_candidate(conn, "1414141414141414", "lxd")
+        client = FakeIssueClient()
+        with conn:
+            open_issues(conn, client, dry_run=False, issue_author="ci-bot")
+        client.lookup_issues = list(client.created)
+
+        with conn:
+            result = open_issues(
+                conn, client, dry_run=False, issue_author="ci-bot", refresh_bodies=True
+            )
+            preview = open_issues(conn, client, dry_run=True, refresh_bodies=True)
+
+        self.assertEqual(result.updated, (client.created[0]["number"],))
+        self.assertIn(
+            f"would update issue {client.created[0]['number']}", preview.dry_run
+        )
+
+    def test_daily_budget_goes_to_different_rules_first(self) -> None:
+        conn = _db()
+        for signature_id, start in (
+            ("aaaa000000000001", 1),
+            ("aaaa000000000002", 10),
+            ("bbbb000000000003", 20),
+        ):
+            _insert_candidate(conn, signature_id, "lxd", start_job=start)
+        conn.execute(
+            "UPDATE signature_classifications SET rule_id = 'rule-a' "
+            "WHERE signature_id LIKE 'aaaa%'"
+        )
+        conn.execute(
+            "UPDATE signature_classifications SET rule_id = 'rule-b' "
+            "WHERE signature_id LIKE 'bbbb%'"
+        )
+        client = FakeIssueClient()
+
+        with conn:
+            result = open_issues(
+                conn, client, dry_run=True, issue_author="ci-bot", daily_budget=2
+            )
+
+        created = [action.split()[-1] for action in result.dry_run]
+        self.assertEqual(
+            sorted(key.split(":")[0][:4] for key in created), ["aaaa", "bbbb"]
+        )
 
     def test_retry_that_passed_on_one_substrate_does_not_mark_another_flaky(
         self,
@@ -689,8 +838,9 @@ class IssueBridgeIdentityTest(unittest.TestCase):
             open_issues(conn, client, dry_run=False, issue_author="ci-bot")
 
         body = client.created[0]["body"]
-        self.assertIn("- Integration (noble, amd64) / 1\n", body)
-        self.assertIn("- tests/test_lxd.py::test_1[a,b]\n", body)
+        self.assertIn("  - noble / amd64\n", body)
+        self.assertIn('"job": "Integration (noble, amd64) / 1"', body)
+        self.assertIn('"tests/test_lxd.py::test_1[a,b]"', body)
         self.assertNotIn("\n- amd64)", body)
 
 

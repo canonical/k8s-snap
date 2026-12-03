@@ -101,6 +101,10 @@ These are report metrics, not appendix material: they show whether apparent impr
 
 ## Open CI-filed issues
 
-_No open CI-filed issues._
+| Issue | What is failing | Type | Failures | Open for |
+|---|---|---|---:|---|
+| #3555 | `test_feature_controller`: `k8s status --wait-ready` exited 1: Error: Failed to retrieve the cluster status. | product bug | 9 | today |
+| #3556 | 19 tests: `tar xzvf /tmp/registry_v2.8.3_linux_amd64.tar.gz -C /bin/ r…` exited 2 | test bug | 22 | today |
+| #3557 | 13 tests: `tar xzvf /tmp/registry_v2.8.3_linux_arm64.tar.gz -C /bin/ r…` exited 2 | test bug | 14 | today |
 
 _Derived from durable facts at report time. Rollup v1._
