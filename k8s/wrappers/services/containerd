@@ -26,4 +26,9 @@ if ! k8s::common::is_strict && [ -d /sys/kernel/security/apparmor ] && [ "$(cat 
     exec aa-exec -p unconfined -- "$0" "$@"
 fi
 
+# Drop host-escape capabilities after loading cri-containerd.apparmor.d (which needs CAP_MAC_ADMIN)
+if k8s::common::is_strict; then
+    k8s::containerd::execute_bounded "$@"
+fi
+
 k8s::common::execute containerd

@@ -359,11 +359,15 @@ k8s::common::execute() {
   ulimit -c unlimited 2>/dev/null || true
   export GOTRACEBACK="crash"
 
+  declare -a cmd=("${SNAP}/bin/${service_name}" "${args[@]}")
   if (( ${#all_env_vars[@]} > 0 )); then
-    exec env -S "${all_env_vars[@]}" "${SNAP}/bin/${service_name}" "${args[@]}"
-  else
-    exec "${SNAP}/bin/${service_name}" "${args[@]}"
+    cmd=(env -S "${all_env_vars[@]}" "${cmd[@]}")
   fi
+  if (( ${#K8S_EXEC_PREFIX[@]} > 0 )); then
+    cmd=("${K8S_EXEC_PREFIX[@]}" "${cmd[@]}")
+  fi
+
+  exec "${cmd[@]}"
 }
 
 # Initialize a single-node k8sd cluster
@@ -438,6 +442,14 @@ k8s::containerd::ensure_systemd_defaults() {
     cp "$override_file" "$override_dir/"
     systemctl daemon-reload || true
   fi
+}
+
+# Drop host-escape capabilities from the bounding set and execute containerd
+# Example: 'k8s::containerd::execute_bounded "$@"'
+k8s::containerd::execute_bounded() {
+  local caps="-sys_module,-sys_rawio,-sys_pacct,-sys_boot,-audit_control,-mac_override,-mac_admin"
+  K8S_EXEC_PREFIX=("${SNAP}/usr/bin/setpriv" "--bounding-set=${caps}" "--")
+  k8s::common::execute containerd "$@"
 }
 
 # Sanitize feature gates in kube-apiserver arguments
