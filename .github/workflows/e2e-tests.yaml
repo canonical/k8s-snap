@@ -26,6 +26,10 @@ on:
       channel:
         description: k8s snap channel
         type: string
+      snapd-artifact:
+        description: GH action artifact with a snapd.snap to install on the test nodes
+        type: string
+        default: ''
       test-tags: &test-tags
         description: Integration test filter tags (e.g. pull_request, up_to_weekly)
         default: pull_request
@@ -268,6 +272,12 @@ jobs:
         with:
           channel: ${{ inputs.channel }}
           artifact: ${{ inputs.artifact }}
+      - name: Download snapd
+        if: ${{ inputs.snapd-artifact != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ inputs.snapd-artifact }}
+          path: ${{ github.workspace }}/snapd
       - name: Setup LXD
         id: setup-lxd
         if: ${{ inputs.substrate == 'lxd' }}
@@ -376,6 +386,7 @@ jobs:
       - name: Run ${{ inputs.parallel && env.short_test_name || 'all tests' }}
         env:
           TEST_SNAP: ${{ steps.download-snap.outputs.snap-path }}
+          TEST_SNAPD_SNAP: ${{ inputs.snapd-artifact != '' && format('{0}/snapd/snapd.snap', github.workspace) || '' }}
           TEST_SUBSTRATE: ${{ inputs.substrate }}
           TEST_LXD_IMAGE: ${{ inputs.os }}
           TEST_MULTIPASS_IMAGE: ${{ inputs.os }}
