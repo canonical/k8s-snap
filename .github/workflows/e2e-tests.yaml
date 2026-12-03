@@ -248,17 +248,29 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo docker image prune --all --force
       - name: Check out code
+        timeout-minutes: 10
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: ${{ needs.prepare.outputs.repo }}
           ref: ${{ needs.prepare.outputs.revision }}
           persist-credentials: false
+      # Keep after code checkout (which cleans the workspace) and under always()
+      # so failure metadata still uploads when code fetch fails.
       - name: Check out CI tooling
+        if: ${{ always() }}
+        timeout-minutes: 10
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: ci-tooling
           persist-credentials: false
       - name: Setup Python
+        id: setup-python
+        continue-on-error: true
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - name: Retry Setup Python
+        if: ${{ steps.setup-python.outcome == 'failure' }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
@@ -373,10 +385,6 @@ jobs:
             echo "ctx_source=${TEST_COLLECTION_REPO}@${TEST_COLLECTION_REF}"
             echo "ctx_run_url=${ctx_run_url}"
           } >> "$GITHUB_ENV"
-      - name: Performance flags
-        if: ${{ contains(inputs.test-tags, 'performance') }}
-        run: |
-          echo "PERFORMANCE_FLAGS=--benchmark-storage=baselines --benchmark-autosave" >> $GITHUB_ENV
       - name: Run ${{ inputs.parallel && env.short_test_name || 'all tests' }}
         env:
           TEST_SNAP: ${{ steps.download-snap.outputs.snap-path }}
@@ -409,7 +417,7 @@ jobs:
             done
           fi
 
-          cd tests/integration && sudo --user "$USER" --preserve-env --preserve-env=PATH -- env -- tox -e integration -- $PARALLEL_TEST $PERFORMANCE_FLAGS --tags $INPUT_TEST_TAGS $EXTRA_TEST_ARGS
+          cd tests/integration && sudo --user "$USER" --preserve-env --preserve-env=PATH -- env -- tox -e integration -- $PARALLEL_TEST --tags $INPUT_TEST_TAGS $EXTRA_TEST_ARGS
       - name: Report failure context
         if: ${{ failure() || cancelled() }}
         run: |
@@ -445,27 +453,26 @@ jobs:
         with:
           name: subunit-${{ env.test_name }}.html
           path: tests/integration/subunit.html
-      - name: Prepare performance test results
-        if: contains(inputs.test-tags, 'performance')
-        run: |
-          mkdir -p performance-test-results
-          mv tests/integration/baselines/*/0001_*.json \
-            "performance-test-results/${test_name}.json"
-      - name: Upload performance test results
-        if: contains(inputs.test-tags, 'performance')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: performance-test-results-${{ env.test_name }}
-          path: performance-test-results
       - name: Upload test metadata
         if: ${{ inputs.upload-results && always() }}
         env:
           JOB_STATUS: ${{ job.status }}
         run: python3 ci-tooling/ci/k8s-ci.py e2e write-result-json --output results/result.json
         shell: bash
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - name: Upload result artifact
+        id: upload-result
         if: ${{ inputs.upload-results && always() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: result-${{ env.test_name }}
           path: results/result.json
           if-no-files-found: warn
+      - name: Retry upload result artifact
+        if: ${{ inputs.upload-results && always() && steps.upload-result.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: result-${{ env.test_name }}
+          path: results/result.json
+          if-no-files-found: warn
+          overwrite: true
