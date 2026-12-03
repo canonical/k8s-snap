@@ -111,10 +111,14 @@ func TestMergeClusterConfig(t *testing.T) {
 		generateMergeClusterConfigTestCases("APIServer/SecurePort", false, 6443, 16443, func(c *types.ClusterConfig, v any) { c.APIServer.SecurePort = utils.Pointer(v.(int)) }),
 		generateMergeClusterConfigTestCases("APIServer/AuthorizationMode", true, "v1", "v2", func(c *types.ClusterConfig, v any) { c.APIServer.AuthorizationMode = utils.Pointer(v.(string)) }),
 		generateMergeClusterConfigTestCases("Kubelet/CloudProvider", true, "v1", "v2", func(c *types.ClusterConfig, v any) { c.Kubelet.CloudProvider = utils.Pointer(v.(string)) }),
-		generateMergeClusterConfigTestCases("Kubelet/ClusterDNS/AllowChange", true, "1.1.1.1", "2.2.2.2", func(c *types.ClusterConfig, v any) { c.Kubelet.ClusterDNS = utils.Pointer(v.(string)) }),
+		generateMergeClusterConfigTestCases("Kubelet/ClusterDNS/AllowChange", true, "1.1.1.1", "2.2.2.2", func(c *types.ClusterConfig, v any) {
+			c.Kubelet.ClusterDNS = utils.Pointer(v.(string))
+			c.DNS.ServiceIPPinned = utils.Pointer(v.(string) != "")
+		}),
 		generateMergeClusterConfigTestCases("Kubelet/ClusterDNS/PreventChangeIfDNSEnabled", false, "1.1.1.1", "2.2.2.2", func(c *types.ClusterConfig, v any) {
 			c.DNS.Enabled = utils.Pointer(true)
 			c.Kubelet.ClusterDNS = utils.Pointer(v.(string))
+			c.DNS.ServiceIPPinned = utils.Pointer(v.(string) != "")
 		}),
 		generateMergeClusterConfigTestCases("Kubelet/ClusterDomain", true, "v1", "v2", func(c *types.ClusterConfig, v any) { c.Kubelet.ClusterDomain = utils.Pointer(v.(string)) }),
 		generateMergeClusterConfigTestCases("DNS/Enable", true, true, false, func(c *types.ClusterConfig, v any) { c.DNS.Enabled = utils.Pointer(v.(bool)) }),
@@ -253,7 +257,8 @@ func TestMergeClusterConfig_Scenarios(t *testing.T) {
 			},
 			expectMerged: types.ClusterConfig{
 				DNS: types.DNS{
-					Enabled: utils.Pointer(true),
+					Enabled:         utils.Pointer(true),
+					ServiceIPPinned: utils.Pointer(true),
 				},
 				Kubelet: types.Kubelet{
 					ClusterDNS: utils.Pointer("2.2.2.2"),
@@ -273,6 +278,9 @@ func TestMergeClusterConfig_Scenarios(t *testing.T) {
 				},
 			},
 			expectMerged: types.ClusterConfig{
+				DNS: types.DNS{
+					ServiceIPPinned: utils.Pointer(true),
+				},
 				Kubelet: types.Kubelet{
 					ClusterDNS: utils.Pointer("2.2.2.2"),
 				},
@@ -292,11 +300,68 @@ func TestMergeClusterConfig_Scenarios(t *testing.T) {
 			},
 			expectMerged: types.ClusterConfig{
 				DNS: types.DNS{
-					Enabled: utils.Pointer(true),
+					Enabled:         utils.Pointer(true),
+					ServiceIPPinned: utils.Pointer(true),
 				},
 				Kubelet: types.Kubelet{
 					ClusterDNS: utils.Pointer("2.2.2.2"),
 				},
+			},
+		},
+		{
+			name: "DNS/ServiceIPPinned/PinOnNewIP",
+			old: types.ClusterConfig{
+				DNS:     types.DNS{ServiceIPPinned: utils.Pointer(false)},
+				Kubelet: types.Kubelet{ClusterDNS: utils.Pointer("10.152.183.10")},
+			},
+			new: types.ClusterConfig{
+				Kubelet: types.Kubelet{ClusterDNS: utils.Pointer("10.152.183.20")},
+			},
+			expectMerged: types.ClusterConfig{
+				DNS:     types.DNS{ServiceIPPinned: utils.Pointer(true)},
+				Kubelet: types.Kubelet{ClusterDNS: utils.Pointer("10.152.183.20")},
+			},
+		},
+		{
+			// The snapd config sync sends back the stored IP; an auto-assigned IP must stay unpinned.
+			name: "DNS/ServiceIPPinned/KeepOnSameIP",
+			old: types.ClusterConfig{
+				DNS:     types.DNS{ServiceIPPinned: utils.Pointer(false)},
+				Kubelet: types.Kubelet{ClusterDNS: utils.Pointer("10.152.183.10")},
+			},
+			new: types.ClusterConfig{
+				Kubelet: types.Kubelet{ClusterDNS: utils.Pointer("10.152.183.10")},
+			},
+			expectMerged: types.ClusterConfig{
+				DNS:     types.DNS{ServiceIPPinned: utils.Pointer(false)},
+				Kubelet: types.Kubelet{ClusterDNS: utils.Pointer("10.152.183.10")},
+			},
+		},
+		{
+			name: "DNS/ServiceIPPinned/UnpinOnClear",
+			old: types.ClusterConfig{
+				DNS:     types.DNS{ServiceIPPinned: utils.Pointer(true)},
+				Kubelet: types.Kubelet{ClusterDNS: utils.Pointer("10.152.183.10")},
+			},
+			new: types.ClusterConfig{
+				Kubelet: types.Kubelet{ClusterDNS: utils.Pointer("")},
+			},
+			expectMerged: types.ClusterConfig{
+				DNS:     types.DNS{ServiceIPPinned: utils.Pointer(false)},
+				Kubelet: types.Kubelet{ClusterDNS: utils.Pointer("")},
+			},
+		},
+		{
+			name: "DNS/ServiceIPPinned/KeepLegacyUnset",
+			old: types.ClusterConfig{
+				Kubelet: types.Kubelet{ClusterDNS: utils.Pointer("10.152.183.10")},
+			},
+			new: types.ClusterConfig{
+				DNS: types.DNS{UpstreamNameservers: utils.Pointer([]string{"8.8.8.8"})},
+			},
+			expectMerged: types.ClusterConfig{
+				DNS:     types.DNS{UpstreamNameservers: utils.Pointer([]string{"8.8.8.8"})},
+				Kubelet: types.Kubelet{ClusterDNS: utils.Pointer("10.152.183.10")},
 			},
 		},
 		{
