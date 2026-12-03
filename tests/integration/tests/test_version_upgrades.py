@@ -110,6 +110,8 @@ def test_version_upgrades(instances: List[harness.Instance], tmp_path):
         current_channel = channel
         LOG.info(f"Upgraded all instances to channel {channel}")
 
+        LOG.info("Waiting for upgrade CRs to complete")
+        _wait_for_upgrades_completed(cp)
         LOG.info("Waiting for all pods to be ready after upgrade")
         util.wait_for_pods_ready(cp)
         LOG.info("All pods are ready after upgrade")
@@ -315,6 +317,38 @@ def _get_upgrade_crs(instance: harness.Instance) -> List[dict]:
         text=True,
     )
     return json.loads(out.stdout)["items"]
+
+
+def _wait_for_upgrades_completed(instance: harness.Instance) -> None:
+    """Wait until every Upgrade CR in the cluster reaches the Completed phase."""
+
+    def _all_completed(proc) -> bool:
+        items = json.loads(proc.stdout)["items"]
+        if not items:
+            LOG.info("Waiting for an Upgrade CR to be created")
+            return False
+        failed = [
+            cr["metadata"]["name"]
+            for cr in items
+            if cr.get("status", {}).get("phase") == "Failed"
+        ]
+        if failed:
+            pytest.fail(f"Upgrade CRs entered Failed phase: {failed}")
+        in_progress = [
+            f"{cr['metadata']['name']}={cr.get('status', {}).get('phase', '')}"
+            for cr in items
+            if cr.get("status", {}).get("phase") != "Completed"
+        ]
+        if in_progress:
+            LOG.info("Waiting for upgrades to complete: %s", ", ".join(in_progress))
+            return False
+        return True
+
+    util.stubbornly(retries=60, delay_s=5).on(instance).until(_all_completed).exec(
+        ["k8s", "kubectl", "get", "upgrade", "-o=json"],
+        capture_output=True,
+        text=True,
+    )
 
 
 @pytest.mark.node_count(2)
