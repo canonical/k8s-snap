@@ -286,6 +286,10 @@ jobs:
       - name: Post digest to Mattermost
         env:
           MATTERMOST_WEBHOOK_URL: ${{ secrets.MATTERMOST_BOT_WEBHOOK_URL }}
+          # Same issue thresholds as the open-issues job, so the digest's
+          # "not yet filed" list is exactly the bridge's queue.
+          METRICS_MIN_OCCURRENCES: ${{ github.event.inputs.min_occurrences || '2' }}
+          METRICS_MIN_RUNS: ${{ github.event.inputs.min_runs || '1' }}
         run: |
           set -euo pipefail
           if [ -z "${MATTERMOST_WEBHOOK_URL}" ]; then
@@ -293,6 +297,8 @@ jobs:
             exit 0
           fi
           python ci/k8s-ci.py metrics digest --repo "${GITHUB_REPOSITORY}" \
+            --min-occurrences "${METRICS_MIN_OCCURRENCES}" \
+            --min-runs "${METRICS_MIN_RUNS}" \
             --webhook "${MATTERMOST_WEBHOOK_URL}"
 
       - name: Report rule precision

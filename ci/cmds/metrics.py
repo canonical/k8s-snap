@@ -23,6 +23,7 @@ from metrics.issues import (
     DEFAULT_QUIET_CLOSE_MIN_RUNS,
     GitHubIssueClient,
     open_issues,
+    pending_candidates,
 )
 from metrics.llm import PROVIDERS, ChatClient, resolve_provider
 from metrics.logs import fetch_and_fingerprint, pending_jobs, stale_jobs
@@ -256,6 +257,19 @@ def add_metrics_cmds(parser: argparse.ArgumentParser) -> None:
         "--report-path",
         default="ci/metrics-data/reports/latest.md",
         help="Path to the full report within --report-ref.",
+    )
+    digest.add_argument(
+        "--min-occurrences",
+        type=int,
+        default=0,
+        help="List signatures eligible for an issue at this threshold but not yet "
+        "filed (0, the default, leaves the list out).",
+    )
+    digest.add_argument(
+        "--min-runs",
+        type=int,
+        default=1,
+        help="Minimum distinct runs for the not-yet-filed list.",
     )
     digest.add_argument(
         "--webhook",
@@ -760,8 +774,19 @@ def cmd_digest(args: argparse.Namespace) -> int:
     report_url = (
         f"https://github.com/{args.repo}/blob/{args.report_ref}/{args.report_path}"
     )
+    pending = (
+        pending_candidates(
+            conn, min_occurrences=args.min_occurrences, min_runs=args.min_runs
+        )
+        if args.min_occurrences
+        else None
+    )
     text = render_digest_markdown(
-        derive_rollups(conn), report_url, open_issue_backlog(conn), repo=args.repo
+        derive_rollups(conn),
+        report_url,
+        open_issue_backlog(conn),
+        repo=args.repo,
+        pending=pending,
     )
     payload = {"text": text}
     print(json.dumps(payload))

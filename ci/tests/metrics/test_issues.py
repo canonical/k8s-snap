@@ -24,6 +24,7 @@ from metrics.issues import (  # noqa: E402
     _closer_sha,
     issue_marker,
     open_issues,
+    pending_candidates,
     sync_issue_states,
 )
 from metrics.models import SCHEMA_SQL  # noqa: E402
@@ -675,6 +676,26 @@ class IssueBridgeTest(unittest.TestCase):
         created = [action.split()[-1] for action in result.dry_run]
         self.assertEqual(
             sorted(key.split(":")[0][:4] for key in created), ["aaaa", "bbbb"]
+        )
+
+    def test_pending_candidates_are_eligible_and_not_yet_filed(self) -> None:
+        conn = _db()
+        _insert_candidate(conn, "1515151515151515", "lxd")
+        _insert_candidate(conn, "1616161616161616", "lxd", start_job=10)
+        _insert_candidate(conn, "1717171717171717", "", start_job=20)
+        client = FakeIssueClient()
+        with conn:
+            open_issues(
+                conn, client, dry_run=False, issue_author="ci-bot", daily_budget=1
+            )
+        filed = {issue["body"].split()[2] for issue in client.created}
+
+        pending = pending_candidates(conn, min_occurrences=3, min_runs=2)
+
+        self.assertEqual(len(filed), 1)
+        self.assertEqual(
+            [c.signature_id for c in pending],
+            sorted({"1515151515151515", "1616161616161616"} - filed),
         )
 
     def test_retry_that_passed_on_one_substrate_does_not_mark_another_flaky(
