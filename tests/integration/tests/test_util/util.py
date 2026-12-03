@@ -870,6 +870,10 @@ def wait_until_k8s_ready(
     LOG.info("%s", result.stdout.decode().strip())
 
 
+_AUDIT_STREAM_SEPARATOR = "---audit-stream---"
+_AUDIT_SUPPRESSED_WINDOW = 20
+
+
 def _is_benign_glibc_hugepages_probe(line: str) -> bool:
     """Ignore glibc's read-only startup opendir(/sys/kernel/mm/hugepages/)."""
     return (
@@ -879,53 +883,120 @@ def _is_benign_glibc_hugepages_probe(line: str) -> bool:
     )
 
 
+def _is_audit_drop_notice(line: str) -> bool:
+    """Return True when the kernel reports dropped audit records."""
+    return (
+        "kauditd_printk_skb" in line and "callbacks suppressed" in line
+    ) or "audit: backlog limit exceeded" in line
+
+
+def _mentions_k8s_confinement(line: str, snap_token: str) -> bool:
+    return snap_token in line or "cri-containerd.apparmor.d" in line
+
+
 def _filter_k8s_apparmor_denials(raw_output: str) -> List[str]:
-    """Return AppArmor DENIED log lines involving the k8s snap or its containers."""
+    """Return AppArmor DENIED lines and nearby audit drop notices for k8s."""
     snap_token = f"snap.{config.SNAP_NAME}."
     seen = set()
     matched: List[str] = []
-    for raw_line in raw_output.splitlines():
-        line = raw_line.strip()
-        if 'apparmor="DENIED"' not in line or 'operation="not mount"' in line:
-            continue
-        if _is_benign_glibc_hugepages_probe(line):
-            continue
-        if snap_token not in line and "cri-containerd.apparmor.d" not in line:
-            continue
-        if line not in seen:
-            seen.add(line)
-            matched.append(line)
+    for stream in raw_output.split(_AUDIT_STREAM_SEPARATOR):
+        lines = [
+            raw_line.strip() for raw_line in stream.splitlines() if raw_line.strip()
+        ]
+        k8s_indices = [
+            idx
+            for idx, line in enumerate(lines)
+            if _mentions_k8s_confinement(line, snap_token)
+        ]
+        for idx, line in enumerate(lines):
+            if _is_audit_drop_notice(line):
+                near_k8s = any(
+                    abs(idx - k8s_idx) <= _AUDIT_SUPPRESSED_WINDOW
+                    for k8s_idx in k8s_indices
+                )
+                if near_k8s and line not in seen:
+                    seen.add(line)
+                    matched.append(line)
+                continue
+            if 'apparmor="DENIED"' not in line or 'operation="not mount"' in line:
+                continue
+            if _is_benign_glibc_hugepages_probe(line):
+                continue
+            if not _mentions_k8s_confinement(line, snap_token):
+                continue
+            if line not in seen:
+                seen.add(line)
+                matched.append(line)
     return matched
+
+
+def prepare_instance_apparmor_denials(instance: harness.Instance) -> List[str]:
+    """Disable kernel audit printk rate limiting on instance and snapshot baseline."""
+    instance.exec(
+        [
+            "sysctl",
+            "-w",
+            "kernel.printk_ratelimit=0",
+            "kernel.printk_ratelimit_burst=10000",
+        ],
+        capture_output=True,
+        check=False,
+    )
+    instance.exec(["mkdir", "-p", "/etc/sysctl.d"], capture_output=True, check=False)
+    instance.exec(
+        ["tee", "/etc/sysctl.d/99-k8s-audit.conf"],
+        input=b"kernel.printk_ratelimit = 0\nkernel.printk_ratelimit_burst = 10000\n",
+        capture_output=True,
+        check=False,
+    )
+    return collect_instance_apparmor_denials(instance)
+
+
+def prepare_host_apparmor_denials() -> List[str]:
+    """Disable kernel audit printk rate limiting on CI LXD hosts and snapshot baseline."""
+    if config.SUBSTRATE == "lxd" and os.getenv("CI"):
+        run(
+            [
+                "sudo",
+                "-n",
+                "sysctl",
+                "-w",
+                "kernel.printk_ratelimit=0",
+                "kernel.printk_ratelimit_burst=10000",
+            ],
+            capture_output=True,
+            check=False,
+        )
+    return collect_host_apparmor_denials()
 
 
 def collect_instance_apparmor_denials(instance: harness.Instance) -> List[str]:
     """Collect k8s AppArmor denials visible from inside an instance."""
+    # Avoid ">" and "&&" so harness exec keeps shell quoting intact.
+    script = (
+        f"journalctl -k --no-pager || true; printf '\\n{_AUDIT_STREAM_SEPARATOR}\\n'; "
+        f"dmesg || true; printf '\\n{_AUDIT_STREAM_SEPARATOR}\\n'; "
+        "grep -h 'apparmor=\"DENIED\"' /var/log/audit/audit.log || true"
+    )
     out = instance.exec(
-        [
-            "sh",
-            "-c",
-            "journalctl -k --no-pager 2>/dev/null; dmesg 2>/dev/null || true",
-        ],
+        ["sh", "-c", script],
         capture_output=True,
-        text=True,
         check=False,
     )
-    return _filter_k8s_apparmor_denials(out.stdout or "")
+    return _filter_k8s_apparmor_denials(_decode_output(out.stdout))
 
 
 def collect_host_apparmor_denials() -> List[str]:
     """Collect k8s AppArmor denials from the LXD host kernel and audit logs."""
     if config.SUBSTRATE != "lxd":
         return []
+    script = (
+        f"journalctl -k --no-pager 2>/dev/null; printf '\\n{_AUDIT_STREAM_SEPARATOR}\\n'; "
+        f"dmesg 2>/dev/null; printf '\\n{_AUDIT_STREAM_SEPARATOR}\\n'; "
+        "grep -h 'apparmor=\"DENIED\"' /var/log/audit/audit.log 2>/dev/null || true"
+    )
     out = run(
-        [
-            "sudo",
-            "-n",
-            "sh",
-            "-c",
-            "journalctl -k --no-pager 2>/dev/null; dmesg 2>/dev/null; "
-            "grep -h 'apparmor=\"DENIED\"' /var/log/audit/audit.log 2>/dev/null || true",
-        ],
+        ["sudo", "-n", "sh", "-c", script],
         capture_output=True,
         text=True,
         check=False,

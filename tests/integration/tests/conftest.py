@@ -3,7 +3,7 @@
 #
 import logging
 from pathlib import Path
-from typing import Generator, List, Optional, Union
+from typing import Dict, Generator, List, Optional, Set, Union
 
 import pytest
 from pytest_subunit import SubunitTerminalReporter
@@ -286,12 +286,18 @@ def instances(
     LOG.info(f"Creating {node_count} instances")
     instances: List[harness.Instance] = []
     strict = config.VARIANT == "strict"
-    denial_baseline = set(util.collect_host_apparmor_denials()) if strict else set()
+    host_denial_baseline = (
+        set(util.prepare_host_apparmor_denials()) if strict else set()
+    )
+    instance_denial_baselines: Dict[str, Set[str]] = {}
     for _ in range(node_count):
         # Create <node_count> instances and setup the k8s snap in each.
         instance = h.new_instance(network_type=network_type)
         instances.append(instance)
-
+        if strict:
+            instance_denial_baselines[instance.id] = set(
+                util.prepare_instance_apparmor_denials(instance)
+            )
         util.preload_snaps(instance)
 
         h.open_ports(
@@ -355,19 +361,30 @@ def instances(
             )
         finally:
             if strict:
-                denials += util.collect_instance_apparmor_denials(instance)
+                baseline = instance_denial_baselines.get(instance.id, set())
+                denials.extend(
+                    line
+                    for line in util.collect_instance_apparmor_denials(instance)
+                    if line not in baseline
+                )
             instance.delete()
 
-    # A failed test already reports its own error; only check denials of passing tests.
-    if (
-        strict
-        and getattr(request.node, "rep_call", None)
-        and request.node.rep_call.passed
-    ):
-        new_denials = sorted(
-            set(denials + util.collect_host_apparmor_denials()) - denial_baseline
-        )
-        assert not new_denials, "AppArmor denials detected:\n" + "\n".join(new_denials)
+    # A failed test already reports its own error; only fail passing tests on denials.
+    if strict:
+        host_denials = [
+            line
+            for line in util.collect_host_apparmor_denials()
+            if line not in host_denial_baseline
+        ]
+        new_denials = sorted(set(denials + host_denials))
+        if getattr(request.node, "rep_call", None) and request.node.rep_call.passed:
+            assert not new_denials, "AppArmor denials detected:\n" + "\n".join(
+                new_denials
+            )
+        elif new_denials:
+            LOG.warning(
+                "AppArmor denials during failed test:\n%s", "\n".join(new_denials)
+            )
 
 
 @pytest.fixture(scope="function")
