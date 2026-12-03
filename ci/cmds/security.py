@@ -43,6 +43,7 @@ TABLE_HEADER = (
     "| Rule | Tool | Severity | Branch | Description | Age |",
     "|------|------|----------|--------|-------------|-----|",
 )
+_ToolGroup = tuple[str, int, str, list[str], tuple[int, int]]
 
 
 def add_security_cmds(parser: argparse.ArgumentParser) -> None:
@@ -267,7 +268,7 @@ def _bisect_limit(upper: int, render_at_limit: Any) -> str:
 
 
 def _render_known_section(
-    tool_groups: list[tuple[str, int, str, list[str]]],
+    tool_groups: list[_ToolGroup],
     per_tool_limit: int,
     tool_limit: int,
 ) -> tuple[list[str], int]:
@@ -277,7 +278,7 @@ def _render_known_section(
     lines = ["### 📋 KNOWN — previously reported"]
     if per_tool_limit > 0:
         shown = 0
-        for tool_name, count, sev_summary, rows in tool_groups:
+        for tool_name, count, sev_summary, rows, _ in tool_groups:
             lines.append(f"#### {tool_name} ({count} alerts) — {sev_summary}")
             lines.extend(TABLE_HEADER)
             kept = rows[:per_tool_limit]
@@ -286,7 +287,8 @@ def _render_known_section(
             shown += len(kept)
         return lines, shown
 
-    for tool_name, count, sev_summary, _ in tool_groups[:tool_limit]:
+    prioritized = sorted(tool_groups, key=lambda g: (g[4], g[0]))
+    for tool_name, count, sev_summary, _, _ in prioritized[:tool_limit]:
         lines.append(f"- **{tool_name}** ({count} alerts) — {sev_summary}")
     if tool_limit < len(tool_groups):
         lines.append(f"_...and {len(tool_groups) - tool_limit} more tools_")
@@ -315,7 +317,7 @@ def _assemble_text(
     new_rows: list[str],
     has_new: bool,
     is_first_run: bool,
-    tool_groups: list[tuple[str, int, str, list[str]]],
+    tool_groups: list[_ToolGroup],
     sorted_resolved: list[str],
     total_alerts: int,
     new_limit: int,
@@ -362,7 +364,7 @@ def _fit_message_text(
     new_rows: list[str],
     has_new: bool,
     is_first_run: bool,
-    tool_groups: list[tuple[str, int, str, list[str]]],
+    tool_groups: list[_ToolGroup],
     sorted_resolved: list[str],
     total_alerts: int,
 ) -> str:
@@ -427,7 +429,7 @@ def build_message(
     by_tool: dict[str, list[dict[str, Any]]] = {}
     for a in known_alerts:
         by_tool.setdefault(a["tool"], []).append(a)
-    tool_groups: list[tuple[str, int, str, list[str]]] = []
+    tool_groups: list[_ToolGroup] = []
     for tool_name, tool_alerts in sorted(by_tool.items()):
         tool_alerts.sort(key=severity_sort_key)
         tool_groups.append(
@@ -436,6 +438,7 @@ def build_message(
                 len(tool_alerts),
                 _severity_summary(tool_alerts),
                 [format_alert_row(a) for a in tool_alerts[:MAX_KNOWN_ROWS_PER_TOOL]],
+                severity_sort_key(tool_alerts[0]),
             )
         )
 

@@ -341,6 +341,24 @@ class SecurityTriageMessageTests(unittest.TestCase):
         self.assertLessEqual(len(text), 15_000)
         self.assertLess(len(encoded), 20_000)
 
+    def test_collapsed_known_truncation_keeps_highest_severity_tools_first(self):
+        alerts = [_alert(i, severity="high", tool="Trivy") for i in range(1, 31)]
+        for t in range(300):
+            alerts.append(_alert(100 + t, severity="low", tool=f"A-Low-{t:03d}"))
+        alerts.append(_alert(999, severity="critical", tool="Z-Critical-Scanner"))
+        new_ids = {f"{REPO}#{i}" for i in range(1, 31)}
+
+        payload = security.build_message(
+            REPO, alerts, new_ids, set(), is_first_run=False
+        )
+        text = payload["attachments"][0]["text"]
+
+        self.assertLessEqual(len(text), 15_000)
+        known_pos = text.index("### 📋 KNOWN")
+        known_section = text[known_pos:]
+        self.assertIn("more tools", known_section)
+        self.assertIn("Z-Critical-Scanner", known_section)
+
     def test_cmd_triage_saves_full_alert_set_only_after_successful_post(self):
         alerts = [_alert(i) for i in range(1, 1301)]
         with tempfile.TemporaryDirectory() as tmp:
