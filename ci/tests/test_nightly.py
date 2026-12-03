@@ -452,6 +452,48 @@ class ReconcileJobResultsTests(unittest.TestCase):
             ],
         )
 
+    def test_replaces_stale_cell_results_and_ignores_skipped_test_jobs_on_prepare_retry(
+        self,
+    ):
+        stale_cell_rec = _record(
+            "tests/test_dns.py::test_dns",
+            "1",
+            channel="1.33-classic/edge",
+            status="success",
+        )
+        other_cell_rec = _record(
+            "tests/test_dns.py::test_dns",
+            "1",
+            channel="latest/edge",
+            status="success",
+        )
+        jobs = [
+            self._job(
+                "Integration (ubuntu:24.04, amd64, 1.33-classic/edge) / "
+                "Prepare Environment",
+                conclusion="failure",
+                html_url="https://github.com/o/r/actions/runs/1/job/40",
+                run_attempt=2,
+            ),
+            self._job(
+                "Integration (ubuntu:24.04, amd64, 1.33-classic/edge) / e2e-tests",
+                conclusion="skipped",
+                run_attempt=2,
+            ),
+        ]
+
+        reconciled = nightly.reconcile_job_results(
+            [stale_cell_rec, other_cell_rec], jobs
+        )
+
+        self.assertEqual(
+            [(r["channel"], r["test"], r["status"], r["attempt"]) for r in reconciled],
+            [
+                ("latest/edge", "tests/test_dns.py::test_dns", "success", "1"),
+                ("1.33-classic/edge", "Prepare Environment", "failure", "2"),
+            ],
+        )
+
 
 @patch.object(nightly.time, "sleep")
 class FetchResultTests(unittest.TestCase):

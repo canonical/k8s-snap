@@ -248,6 +248,8 @@ def _reconcile_test_jobs(reconciled: List[dict], completed_jobs: List[dict]) -> 
             index_by_key[key] = idx
 
     for job in completed_jobs:
+        if job.get("conclusion") == "skipped":
+            continue
         parsed = parse_integration_job_name(str(job.get("name") or ""))
         if parsed is None:
             continue
@@ -262,12 +264,16 @@ def _reconcile_test_jobs(reconciled: List[dict], completed_jobs: List[dict]) -> 
         reconciled.append(_build_job_record(*parsed, job))
 
 
-def _reconcile_prepare_jobs(reconciled: List[dict], completed_jobs: List[dict]) -> None:
+def _reconcile_prepare_jobs(
+    reconciled: List[dict], completed_jobs: List[dict]
+) -> List[dict]:
     cell_attempts: Dict[Tuple[Any, Any, Any], int] = {}
     for r in reconciled:
         cell = (r.get("os"), r.get("arch"), r.get("channel"))
         cell_attempts[cell] = max(cell_attempts.get(cell, 0), _attempt(r) or 1)
 
+    stale_cells: Dict[Tuple[Any, Any, Any], int] = {}
+    added: List[dict] = []
     for job in completed_jobs:
         parsed = _parse_integration_job(str(job.get("name") or ""))
         if parsed is None:
@@ -282,10 +288,20 @@ def _reconcile_prepare_jobs(reconciled: List[dict], completed_jobs: List[dict]) 
             or cell_attempts.get(cell, 0) >= job_attempt
         ):
             continue
+        if cell in cell_attempts:
+            stale_cells[cell] = job_attempt
         cell_attempts[cell] = job_attempt
-        reconciled.append(
-            _build_job_record(os_name, arch, channel, _PREPARE_ENV_JOB, job)
-        )
+        added.append(_build_job_record(os_name, arch, channel, _PREPARE_ENV_JOB, job))
+
+    if stale_cells:
+        reconciled = [
+            r
+            for r in reconciled
+            if (_attempt(r) or 1)
+            >= stale_cells.get((r.get("os"), r.get("arch"), r.get("channel")), 0)
+        ]
+    reconciled.extend(added)
+    return reconciled
 
 
 def reconcile_job_results(records: Iterable[dict], jobs: Iterable[dict]) -> List[dict]:
@@ -293,8 +309,7 @@ def reconcile_job_results(records: Iterable[dict], jobs: Iterable[dict]) -> List
     reconciled = list(records)
     completed_jobs = [job for job in jobs if job.get("status") == "completed"]
     _reconcile_test_jobs(reconciled, completed_jobs)
-    _reconcile_prepare_jobs(reconciled, completed_jobs)
-    return reconciled
+    return _reconcile_prepare_jobs(reconciled, completed_jobs)
 
 
 def backend_ids(runtime_token: str) -> Tuple[str, str]:
@@ -420,9 +435,9 @@ def cmd_collect_results(args: argparse.Namespace) -> int:
         return 1
 
     aggregated = aggregate_results(entries)
+    existing_ids = {id(r) for r in aggregated}
     reconciled = reconcile_job_results(aggregated, jobs)
-    replaced = sum(1 for old, new in zip(aggregated, reconciled) if old is not new)
-    synthesized = replaced + len(reconciled) - len(aggregated)
+    synthesized = sum(1 for r in reconciled if id(r) not in existing_ids)
     if synthesized:
         print(
             f"::warning::Synthesized {synthesized} result record(s) for jobs without result artifacts",
