@@ -18,6 +18,9 @@ CLOUD_INIT_DIR = MANIFESTS_DIR / "cloud-init"
 # BGP_DIR contains the load balancer BGP annotations used by the BGP tests.
 BGP_DIR = MANIFESTS_DIR / "bgp"
 
+# GPU_DIR contains manifests and bootstrap configs used by the GPU tests.
+GPU_DIR = MANIFESTS_DIR / "gpu"
+
 # ETCD_DIR contains all templates required to setup an etcd database.
 ETCD_DIR = MANIFESTS_DIR / "etcd"
 

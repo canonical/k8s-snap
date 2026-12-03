@@ -381,7 +381,7 @@ def containerd_bind_mounts(instances: list[harness.Instance]):
 # Only relocate containerd when TEST_CONTAINERD_BASE_DIR is set; otherwise use
 # the default bootstrap.
 @pytest.mark.bootstrap_config(
-    (config.MANIFESTS_DIR / "bootstrap-gpu.yaml")
+    (config.GPU_DIR / "bootstrap-gpu.yaml")
     .read_text()
     .format(containerd_base_dir=config.CONTAINERD_BASE_DIR)
     if config.CONTAINERD_BASE_DIR
@@ -542,7 +542,7 @@ def test_deploy_nvidia_gpu_operator(
     )
 
     # Deploy a sample CUDA app and let it run to completion:
-    pod_spec_file = config.MANIFESTS_DIR / "cuda-vectoradd-nvidia-gpu-test-pod.yaml"
+    pod_spec_file = config.GPU_DIR / "cuda-vectoradd-nvidia-gpu-test-pod.yaml"
     pod_spec = pod_spec_file.read_text().format(
         NVIDIA_CUDA_VECTOR_ADDITION_TEST_POD_NAME
     )
