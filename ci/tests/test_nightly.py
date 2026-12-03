@@ -221,9 +221,12 @@ class ParseIntegrationJobNameTests(unittest.TestCase):
             ),
         )
 
-    def test_rejects_non_integration_test_jobs(self):
+    def test_rejects_non_integration_and_placeholder_test_jobs(self):
         for name in (
             "Integration (ubuntu:24.04, amd64, latest/edge) / Prepare Environment",
+            "Integration (ubuntu:24.04, amd64, latest/edge) / run-tests",
+            "Integration (ubuntu:24.04, amd64, latest/edge) / matrix.test",
+            "Integration (ubuntu:24.04, amd64, latest/edge) / ${{ matrix.test }}",
             "Go candidate smoke test / tests/test_smoke.py::test_smoke",
             "Build snap (Go candidate) / Build snap",
             "Collect integration test results",
@@ -346,6 +349,72 @@ class ReconcileJobResultsTests(unittest.TestCase):
 
         self.assertEqual(
             nightly.reconcile_job_results([artifact_rec], jobs), [artifact_rec]
+        )
+
+    def test_synthesizes_failed_prepare_for_empty_cell_and_ignores_placeholders(self):
+        jobs = [
+            self._job(
+                "Integration (ubuntu:26.04, arm64, 1.33-classic/edge) / "
+                "Prepare Environment",
+                conclusion="failure",
+                html_url="https://github.com/o/r/actions/runs/1/job/20",
+            ),
+            self._job(
+                "Integration (ubuntu:26.04, arm64, 1.33-classic/edge) / "
+                "${{ matrix.test }}",
+                conclusion="skipped",
+            ),
+            self._job(
+                "Integration (ubuntu:26.04, arm64, 1.34-classic/edge) / "
+                "Prepare Environment",
+                conclusion="cancelled",
+                html_url="https://github.com/o/r/actions/runs/1/job/21",
+            ),
+            self._job(
+                "Integration (ubuntu:26.04, arm64, 1.34-classic/edge) / matrix.test",
+                conclusion="skipped",
+            ),
+            self._job(
+                "Integration (ubuntu:26.04, arm64, 1.35-classic/edge) / "
+                "Prepare Environment",
+                conclusion="timed_out",
+                html_url="https://github.com/o/r/actions/runs/1/job/22",
+            ),
+            self._job(
+                "Integration (ubuntu:26.04, arm64, 1.35-classic/edge) / run-tests",
+                conclusion="skipped",
+            ),
+            self._job(
+                "Integration (ubuntu:26.04, arm64, 1.36-classic/edge) / "
+                "Prepare Environment",
+                conclusion="success",
+            ),
+        ]
+
+        reconciled = nightly.reconcile_job_results([], jobs)
+
+        self.assertEqual(
+            [(r["channel"], r["test"], r["status"], r["run_url"]) for r in reconciled],
+            [
+                (
+                    "1.33-classic/edge",
+                    "Prepare Environment",
+                    "failure",
+                    "https://github.com/o/r/actions/runs/1/job/20",
+                ),
+                (
+                    "1.34-classic/edge",
+                    "Prepare Environment",
+                    "cancelled",
+                    "https://github.com/o/r/actions/runs/1/job/21",
+                ),
+                (
+                    "1.35-classic/edge",
+                    "Prepare Environment",
+                    "timed_out",
+                    "https://github.com/o/r/actions/runs/1/job/22",
+                ),
+            ],
         )
 
 

@@ -36,6 +36,9 @@ _UUID_SUFFIX = re.compile(
 _INTEGRATION_JOB_RE = re.compile(
     r"^Integration \(([^,]+),\s*([^,]+),\s*([^)]+)\)\s*/\s*(.+)$"
 )
+_PREPARE_ENV_JOB = "Prepare Environment"
+_IGNORED_TEST_NAMES = {_PREPARE_ENV_JOB, "run-tests", "matrix.test"}
+_PREPARE_FAILING_CONCLUSIONS = {"failure", "cancelled", "timed_out"}
 _RESULT_KEY_FIELDS = (
     "os",
     "arch",
@@ -186,49 +189,82 @@ def aggregate_results(entries: Iterable[Tuple[int, dict]]) -> List[dict]:
     return [record for _, record in best.values()]
 
 
-def parse_integration_job_name(name: str) -> Optional[Tuple[str, str, str, str]]:
-    """Extract (os, arch, channel, test) from an Integration run-tests job name."""
+def _parse_integration_job(name: str) -> Optional[Tuple[str, str, str, str]]:
     match = _INTEGRATION_JOB_RE.match(name)
     if not match:
         return None
-    os_name, arch, channel, test = (part.strip() for part in match.groups())
-    if not test or test == "Prepare Environment":
+    os_name, arch, channel, job_label = (part.strip() for part in match.groups())
+    if not job_label:
         return None
-    return os_name, arch, channel, test
+    return os_name, arch, channel, job_label
+
+
+def parse_integration_job_name(name: str) -> Optional[Tuple[str, str, str, str]]:
+    """Extract (os, arch, channel, test) from an Integration run-tests job name."""
+    parsed = _parse_integration_job(name)
+    if parsed is None:
+        return None
+    _, _, _, test = parsed
+    if test in _IGNORED_TEST_NAMES or test.startswith("${{"):
+        return None
+    return parsed
+
+
+def _build_job_record(
+    os_name: str, arch: str, channel: str, test: str, job: dict
+) -> dict:
+    ctx = {
+        "os": os_name,
+        "arch": arch,
+        "channel": channel,
+        "revision": "",
+        "artifact": "",
+        "substrate": "lxd",
+        "flavor": "classic",
+        "runner": str(job.get("runner_name") or ""),
+        "attempt": str(job.get("run_attempt") or ""),
+        "sha": str(job.get("head_sha") or ""),
+        "source": "",
+        "run_url": str(job.get("html_url") or ""),
+        "test": test,
+    }
+    status = str(job.get("conclusion") or "failure")
+    return build_result(ctx, status)
 
 
 def reconcile_job_results(records: Iterable[dict], jobs: Iterable[dict]) -> List[dict]:
     """Synthesize result records for completed Integration jobs missing an artifact."""
     reconciled = list(records)
+    completed_jobs = [job for job in jobs if job.get("status") == "completed"]
     covered = {
         (r.get("os"), r.get("arch"), r.get("channel"), r.get("test"))
         for r in reconciled
     }
-    for job in jobs:
-        if job.get("status") != "completed":
-            continue
+    for job in completed_jobs:
         parsed = parse_integration_job_name(str(job.get("name") or ""))
         if parsed is None or parsed in covered:
             continue
-        os_name, arch, channel, test = parsed
         covered.add(parsed)
-        ctx = {
-            "os": os_name,
-            "arch": arch,
-            "channel": channel,
-            "revision": "",
-            "artifact": "",
-            "substrate": "lxd",
-            "flavor": "classic",
-            "runner": str(job.get("runner_name") or ""),
-            "attempt": str(job.get("run_attempt") or ""),
-            "sha": str(job.get("head_sha") or ""),
-            "source": "",
-            "run_url": str(job.get("html_url") or ""),
-            "test": test,
-        }
-        status = str(job.get("conclusion") or "failure")
-        reconciled.append(build_result(ctx, status))
+        reconciled.append(_build_job_record(*parsed, job))
+
+    covered_cells = {(r.get("os"), r.get("arch"), r.get("channel")) for r in reconciled}
+    for job in completed_jobs:
+        parsed = _parse_integration_job(str(job.get("name") or ""))
+        if parsed is None:
+            continue
+        os_name, arch, channel, job_label = parsed
+        conclusion = str(job.get("conclusion") or "")
+        cell = (os_name, arch, channel)
+        if (
+            job_label != _PREPARE_ENV_JOB
+            or conclusion not in _PREPARE_FAILING_CONCLUSIONS
+            or cell in covered_cells
+        ):
+            continue
+        covered_cells.add(cell)
+        reconciled.append(
+            _build_job_record(os_name, arch, channel, _PREPARE_ENV_JOB, job)
+        )
     return reconciled
 
 
