@@ -170,6 +170,331 @@ class ListRunArtifactsTests(unittest.TestCase):
         self.assertIn("page=2", m.call_args.args[0].full_url)
 
 
+class ListRunJobsTests(unittest.TestCase):
+    def test_follows_pages_until_total_count(self):
+        pages = [
+            {"total_count": 3, "jobs": [{"id": 1}, {"id": 2}]},
+            {"total_count": 3, "jobs": [{"id": 3}]},
+        ]
+        with patch.object(
+            nightly, "urlopen", side_effect=[_json_response(p) for p in pages]
+        ) as m:
+            jobs = nightly.list_run_jobs("https://api", "o/r", "7", "tok")
+
+        self.assertEqual([j["id"] for j in jobs], [1, 2, 3])
+        first_url = m.call_args_list[0].args[0].full_url
+        second_url = m.call_args_list[1].args[0].full_url
+        self.assertIn("filter=latest", first_url)
+        self.assertIn("page=2", second_url)
+
+
+class ParseIntegrationJobNameTests(unittest.TestCase):
+    def test_parses_normal_and_parameterized_node_ids(self):
+        self.assertEqual(
+            nightly.parse_integration_job_name(
+                "Integration (ubuntu:24.04, amd64, latest/edge) / test_smoke"
+            ),
+            ("ubuntu:24.04", "amd64", "latest/edge", "test_smoke"),
+        )
+        self.assertEqual(
+            nightly.parse_integration_job_name(
+                "Integration (ubuntu:26.04, arm64, 1.32-classic/edge) / "
+                "tests/test_version_upgrades.py::test_version_upgrades"
+            ),
+            (
+                "ubuntu:26.04",
+                "arm64",
+                "1.32-classic/edge",
+                "tests/test_version_upgrades.py::test_version_upgrades",
+            ),
+        )
+        self.assertEqual(
+            nightly.parse_integration_job_name(
+                "Integration (ubuntu:24.04, amd64, 1.37-classic/edge) / "
+                "tests/test_az.py::test_az[k8s-dqlite-True]"
+            ),
+            (
+                "ubuntu:24.04",
+                "amd64",
+                "1.37-classic/edge",
+                "tests/test_az.py::test_az[k8s-dqlite-True]",
+            ),
+        )
+
+    def test_rejects_non_integration_and_placeholder_test_jobs(self):
+        for name in (
+            "Integration (ubuntu:24.04, amd64, latest/edge) / Prepare Environment",
+            "Integration (ubuntu:24.04, amd64, latest/edge) / run-tests",
+            "Integration (ubuntu:24.04, amd64, latest/edge) / matrix.test",
+            "Integration (ubuntu:24.04, amd64, latest/edge) / ${{ matrix.test }}",
+            "Go candidate smoke test / tests/test_smoke.py::test_smoke",
+            "Build snap (Go candidate) / Build snap",
+            "Collect integration test results",
+        ):
+            self.assertIsNone(nightly.parse_integration_job_name(name))
+
+
+class ReconcileJobResultsTests(unittest.TestCase):
+    def _job(
+        self,
+        name: str,
+        conclusion: str = "success",
+        status: str = "completed",
+        html_url: str = "https://github.com/o/r/actions/runs/1/job/9",
+        run_attempt: int = 1,
+    ) -> dict:
+        return {
+            "name": name,
+            "status": status,
+            "conclusion": conclusion,
+            "runner_name": "runner-1",
+            "run_attempt": run_attempt,
+            "head_sha": "deadbeef",
+            "html_url": html_url,
+        }
+
+    def test_adds_nothing_when_artifacts_cover_all_jobs(self):
+        existing = [_record("tests/test_dns.py::test_dns", "1", status="success")]
+        jobs = [
+            self._job(
+                "Integration (ubuntu:24.04, amd64, latest/edge) / "
+                "tests/test_dns.py::test_dns"
+            )
+        ]
+
+        self.assertEqual(nightly.reconcile_job_results(existing, jobs), existing)
+
+    def test_synthesizes_missing_failed_and_cancelled_jobs_only(self):
+        existing = [_record("tests/test_dns.py::test_dns", "1", status="success")]
+        jobs = [
+            self._job(
+                "Integration (ubuntu:24.04, amd64, latest/edge) / "
+                "tests/test_dns.py::test_dns",
+                conclusion="success",
+            ),
+            self._job(
+                "Integration (ubuntu:24.04, arm64, 1.35-classic/edge) / "
+                "tests/test_version_upgrades.py::test_version_upgrades",
+                conclusion="failure",
+                html_url="https://github.com/o/r/actions/runs/1/job/10",
+            ),
+            self._job(
+                "Integration (ubuntu:26.04, arm64, 1.32-classic/edge) / "
+                "tests/test_version_upgrades.py::test_version_upgrades",
+                conclusion="cancelled",
+                html_url="https://github.com/o/r/actions/runs/1/job/11",
+            ),
+            self._job(
+                "Integration (ubuntu:24.04, amd64, latest/edge) / "
+                "tests/test_in_progress.py::test_x",
+                conclusion="",
+                status="in_progress",
+            ),
+            self._job(
+                "Integration (ubuntu:24.04, amd64, latest/edge) / Prepare Environment",
+                conclusion="failure",
+            ),
+            self._job(
+                "Go candidate smoke test / tests/test_smoke.py::test_smoke",
+                conclusion="failure",
+            ),
+        ]
+
+        reconciled = nightly.reconcile_job_results(existing, jobs)
+
+        self.assertEqual(len(reconciled), 3)
+        self.assertEqual(reconciled[0], existing[0])
+        self.assertEqual(
+            reconciled[1],
+            {
+                "os": "ubuntu:24.04",
+                "arch": "arm64",
+                "channel": "1.35-classic/edge",
+                "revision": "",
+                "artifact": "",
+                "substrate": "lxd",
+                "flavor": "classic",
+                "runner": "runner-1",
+                "attempt": "1",
+                "sha": "deadbeef",
+                "source": "",
+                "run_url": "https://github.com/o/r/actions/runs/1/job/10",
+                "test": "tests/test_version_upgrades.py::test_version_upgrades",
+                "status": "failure",
+            },
+        )
+        self.assertEqual(
+            reconciled[2]["os"],
+            "ubuntu:26.04",
+        )
+        self.assertEqual(reconciled[2]["channel"], "1.32-classic/edge")
+        self.assertEqual(reconciled[2]["status"], "cancelled")
+        self.assertEqual(
+            reconciled[2]["run_url"],
+            "https://github.com/o/r/actions/runs/1/job/11",
+        )
+
+    def test_keeps_artifact_record_without_duplicate_when_job_failed(self):
+        artifact_rec = _record(
+            "tests/test_version_upgrades.py::test_version_upgrades",
+            "1",
+            status="success",
+        )
+        jobs = [
+            self._job(
+                "Integration (ubuntu:24.04, amd64, latest/edge) / "
+                "tests/test_version_upgrades.py::test_version_upgrades",
+                conclusion="failure",
+            )
+        ]
+
+        self.assertEqual(
+            nightly.reconcile_job_results([artifact_rec], jobs), [artifact_rec]
+        )
+
+    def test_replaces_stale_artifact_from_earlier_run_attempt(self):
+        stale = _record(
+            "tests/test_version_upgrades.py::test_version_upgrades",
+            "1",
+            status="success",
+        )
+        current = _record("tests/test_dns.py::test_dns", "2", status="success")
+        jobs = [
+            self._job(
+                "Integration (ubuntu:24.04, amd64, latest/edge) / "
+                "tests/test_version_upgrades.py::test_version_upgrades",
+                conclusion="failure",
+                html_url="https://github.com/o/r/actions/runs/1/job/30",
+                run_attempt=2,
+            ),
+            self._job(
+                "Integration (ubuntu:24.04, amd64, latest/edge) / "
+                "tests/test_dns.py::test_dns",
+                conclusion="failure",
+                run_attempt=2,
+            ),
+        ]
+
+        reconciled = nightly.reconcile_job_results([stale, current], jobs)
+
+        self.assertEqual(len(reconciled), 2)
+        self.assertEqual(reconciled[0]["status"], "failure")
+        self.assertEqual(reconciled[0]["attempt"], "2")
+        self.assertEqual(
+            reconciled[0]["run_url"],
+            "https://github.com/o/r/actions/runs/1/job/30",
+        )
+        self.assertEqual(reconciled[1], current)
+
+    def test_synthesizes_failed_prepare_for_empty_cell_and_ignores_placeholders(self):
+        jobs = [
+            self._job(
+                "Integration (ubuntu:26.04, arm64, 1.33-classic/edge) / "
+                "Prepare Environment",
+                conclusion="failure",
+                html_url="https://github.com/o/r/actions/runs/1/job/20",
+            ),
+            self._job(
+                "Integration (ubuntu:26.04, arm64, 1.33-classic/edge) / "
+                "${{ matrix.test }}",
+                conclusion="skipped",
+            ),
+            self._job(
+                "Integration (ubuntu:26.04, arm64, 1.34-classic/edge) / "
+                "Prepare Environment",
+                conclusion="cancelled",
+                html_url="https://github.com/o/r/actions/runs/1/job/21",
+            ),
+            self._job(
+                "Integration (ubuntu:26.04, arm64, 1.34-classic/edge) / matrix.test",
+                conclusion="skipped",
+            ),
+            self._job(
+                "Integration (ubuntu:26.04, arm64, 1.35-classic/edge) / "
+                "Prepare Environment",
+                conclusion="timed_out",
+                html_url="https://github.com/o/r/actions/runs/1/job/22",
+            ),
+            self._job(
+                "Integration (ubuntu:26.04, arm64, 1.35-classic/edge) / run-tests",
+                conclusion="skipped",
+            ),
+            self._job(
+                "Integration (ubuntu:26.04, arm64, 1.36-classic/edge) / "
+                "Prepare Environment",
+                conclusion="success",
+            ),
+        ]
+
+        reconciled = nightly.reconcile_job_results([], jobs)
+
+        self.assertEqual(
+            [(r["channel"], r["test"], r["status"], r["run_url"]) for r in reconciled],
+            [
+                (
+                    "1.33-classic/edge",
+                    "Prepare Environment",
+                    "failure",
+                    "https://github.com/o/r/actions/runs/1/job/20",
+                ),
+                (
+                    "1.34-classic/edge",
+                    "Prepare Environment",
+                    "cancelled",
+                    "https://github.com/o/r/actions/runs/1/job/21",
+                ),
+                (
+                    "1.35-classic/edge",
+                    "Prepare Environment",
+                    "timed_out",
+                    "https://github.com/o/r/actions/runs/1/job/22",
+                ),
+            ],
+        )
+
+    def test_replaces_stale_cell_results_and_ignores_skipped_test_jobs_on_prepare_retry(
+        self,
+    ):
+        stale_cell_rec = _record(
+            "tests/test_dns.py::test_dns",
+            "1",
+            channel="1.33-classic/edge",
+            status="success",
+        )
+        other_cell_rec = _record(
+            "tests/test_dns.py::test_dns",
+            "1",
+            channel="latest/edge",
+            status="success",
+        )
+        jobs = [
+            self._job(
+                "Integration (ubuntu:24.04, amd64, 1.33-classic/edge) / "
+                "Prepare Environment",
+                conclusion="failure",
+                html_url="https://github.com/o/r/actions/runs/1/job/40",
+                run_attempt=2,
+            ),
+            self._job(
+                "Integration (ubuntu:24.04, amd64, 1.33-classic/edge) / e2e-tests",
+                conclusion="skipped",
+                run_attempt=2,
+            ),
+        ]
+
+        reconciled = nightly.reconcile_job_results(
+            [stale_cell_rec, other_cell_rec], jobs
+        )
+
+        self.assertEqual(
+            [(r["channel"], r["test"], r["status"], r["attempt"]) for r in reconciled],
+            [
+                ("latest/edge", "tests/test_dns.py::test_dns", "success", "1"),
+                ("1.33-classic/edge", "Prepare Environment", "failure", "2"),
+            ],
+        )
+
+
 @patch.object(nightly.time, "sleep")
 class FetchResultTests(unittest.TestCase):
     def _artifact(self, data: bytes) -> dict:

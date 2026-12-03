@@ -21,16 +21,24 @@ import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPException
-from typing import Any, Dict, Iterable, List, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
+
+from cmds.e2e import build_result
 
 _ARTIFACT_SERVICE = "twirp/github.actions.results.api.v1.ArtifactService"
 # e2e-tests.yaml appends a random -<uuid> to each result artifact name.
 _UUID_SUFFIX = re.compile(
     r"-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE
 )
+_INTEGRATION_JOB_RE = re.compile(
+    r"^Integration \(([^,]+),\s*([^,]+),\s*([^)]+)\)\s*/\s*(.+)$"
+)
+_PREPARE_ENV_JOB = "Prepare Environment"
+_IGNORED_TEST_NAMES = {_PREPARE_ENV_JOB, "run-tests", "matrix.test"}
+_PREPARE_FAILING_CONCLUSIONS = {"failure", "cancelled", "timed_out"}
 _RESULT_KEY_FIELDS = (
     "os",
     "arch",
@@ -101,6 +109,14 @@ def _get_json(url: str, headers: Dict[str, str]) -> Any:
         return json.load(resp)
 
 
+def _github_headers(token: str) -> Dict[str, str]:
+    return {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token}",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+
+
 def list_run_artifacts(api_url: str, repo: str, run_id: str, token: str) -> List[dict]:
     """
     List every artifact of a workflow run through the paginated REST API.
@@ -108,11 +124,7 @@ def list_run_artifacts(api_url: str, repo: str, run_id: str, token: str) -> List
     actions/download-artifact stops listing at 1,000 artifacts, which silently
     drops results from a nightly run.
     """
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "Authorization": f"Bearer {token}",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
+    headers = _github_headers(token)
     artifacts: List[dict] = []
     page = 1
     while True:
@@ -121,6 +133,23 @@ def list_run_artifacts(api_url: str, repo: str, run_id: str, token: str) -> List
         artifacts.extend(body["artifacts"])
         if not body["artifacts"] or len(artifacts) >= body["total_count"]:
             return artifacts
+        page += 1
+
+
+def list_run_jobs(api_url: str, repo: str, run_id: str, token: str) -> List[dict]:
+    """List the latest attempt of every job in a workflow run."""
+    headers = _github_headers(token)
+    jobs: List[dict] = []
+    page = 1
+    while True:
+        url = (
+            f"{api_url}/repos/{repo}/actions/runs/{run_id}/jobs"
+            f"?filter=latest&per_page=100&page={page}"
+        )
+        body = _with_retries(f"list jobs page {page}", _get_json, url, headers)
+        jobs.extend(body["jobs"])
+        if not body["jobs"] or len(jobs) >= body["total_count"]:
+            return jobs
         page += 1
 
 
@@ -158,6 +187,129 @@ def aggregate_results(entries: Iterable[Tuple[int, dict]]) -> List[dict]:
         if key not in best or rank > best[key][0]:
             best[key] = (rank, record)
     return [record for _, record in best.values()]
+
+
+def _parse_integration_job(name: str) -> Optional[Tuple[str, str, str, str]]:
+    match = _INTEGRATION_JOB_RE.match(name)
+    if not match:
+        return None
+    os_name, arch, channel, job_label = (part.strip() for part in match.groups())
+    if not job_label:
+        return None
+    return os_name, arch, channel, job_label
+
+
+def parse_integration_job_name(name: str) -> Optional[Tuple[str, str, str, str]]:
+    """Extract (os, arch, channel, test) from an Integration run-tests job name."""
+    parsed = _parse_integration_job(name)
+    if parsed is None:
+        return None
+    _, _, _, test = parsed
+    if test in _IGNORED_TEST_NAMES or test.startswith("${{"):
+        return None
+    return parsed
+
+
+def _build_job_record(
+    os_name: str, arch: str, channel: str, test: str, job: dict
+) -> dict:
+    ctx = {
+        "os": os_name,
+        "arch": arch,
+        "channel": channel,
+        "revision": "",
+        "artifact": "",
+        "substrate": "lxd",
+        "flavor": "classic",
+        "runner": str(job.get("runner_name") or ""),
+        "attempt": str(job.get("run_attempt") or ""),
+        "sha": str(job.get("head_sha") or ""),
+        "source": "",
+        "run_url": str(job.get("html_url") or ""),
+        "test": test,
+    }
+    status = str(job.get("conclusion") or "failure")
+    return build_result(ctx, status)
+
+
+def _job_attempt(job: dict) -> int:
+    try:
+        return int(job.get("run_attempt") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _reconcile_test_jobs(reconciled: List[dict], completed_jobs: List[dict]) -> None:
+    index_by_key: Dict[Tuple[Any, Any, Any, Any], int] = {}
+    for idx, r in enumerate(reconciled):
+        key = (r.get("os"), r.get("arch"), r.get("channel"), r.get("test"))
+        prev = index_by_key.get(key)
+        if prev is None or _attempt(r) >= _attempt(reconciled[prev]):
+            index_by_key[key] = idx
+
+    for job in completed_jobs:
+        if job.get("conclusion") == "skipped":
+            continue
+        parsed = parse_integration_job_name(str(job.get("name") or ""))
+        if parsed is None:
+            continue
+        job_attempt = _job_attempt(job)
+        existing_idx = index_by_key.get(parsed)
+        if existing_idx is not None:
+            if (_attempt(reconciled[existing_idx]) or 1) >= job_attempt:
+                continue
+            reconciled[existing_idx] = _build_job_record(*parsed, job)
+            continue
+        index_by_key[parsed] = len(reconciled)
+        reconciled.append(_build_job_record(*parsed, job))
+
+
+def _reconcile_prepare_jobs(
+    reconciled: List[dict], completed_jobs: List[dict]
+) -> List[dict]:
+    cell_attempts: Dict[Tuple[Any, Any, Any], int] = {}
+    for r in reconciled:
+        cell = (r.get("os"), r.get("arch"), r.get("channel"))
+        cell_attempts[cell] = max(cell_attempts.get(cell, 0), _attempt(r) or 1)
+
+    stale_cells: Dict[Tuple[Any, Any, Any], int] = {}
+    added: List[dict] = []
+    for job in completed_jobs:
+        parsed = _parse_integration_job(str(job.get("name") or ""))
+        if parsed is None:
+            continue
+        os_name, arch, channel, job_label = parsed
+        conclusion = str(job.get("conclusion") or "")
+        job_attempt = max(_job_attempt(job), 1)
+        cell = (os_name, arch, channel)
+        if (
+            job_label != _PREPARE_ENV_JOB
+            or conclusion not in _PREPARE_FAILING_CONCLUSIONS
+            or cell_attempts.get(cell, 0) >= job_attempt
+        ):
+            continue
+        if cell in cell_attempts:
+            stale_cells[cell] = job_attempt
+        cell_attempts[cell] = job_attempt
+        added.append(_build_job_record(os_name, arch, channel, _PREPARE_ENV_JOB, job))
+
+    if stale_cells:
+        reconciled = [
+            r
+            for r in reconciled
+            if (_attempt(r) or 1)
+            >= stale_cells.get((r.get("os"), r.get("arch"), r.get("channel")), 0)
+        ]
+    reconciled.extend(added)
+    return reconciled
+
+
+def reconcile_job_results(records: Iterable[dict], jobs: Iterable[dict]) -> List[dict]:
+    """Synthesize result records for completed Integration jobs missing an artifact."""
+    reconciled = list(records)
+    completed_jobs = [job for job in jobs if job.get("status") == "completed"]
+    _reconcile_test_jobs(reconciled, completed_jobs)
+    return _reconcile_prepare_jobs(reconciled, completed_jobs)
 
 
 def backend_ids(runtime_token: str) -> Tuple[str, str]:
@@ -277,12 +429,21 @@ def cmd_collect_results(args: argparse.Namespace) -> int:
             except Exception:
                 pool.shutdown(cancel_futures=True)
                 raise
+        jobs = list_run_jobs(api_url, repo, run_id, token)
     except RuntimeError as e:
         print(f"::error::{e}", file=sys.stderr)
         return 1
 
     aggregated = aggregate_results(entries)
+    existing_ids = {id(r) for r in aggregated}
+    reconciled = reconcile_job_results(aggregated, jobs)
+    synthesized = sum(1 for r in reconciled if id(r) not in existing_ids)
+    if synthesized:
+        print(
+            f"::warning::Synthesized {synthesized} result record(s) for jobs without result artifacts",
+            flush=True,
+        )
     with open(args.output, "w", encoding="utf-8") as fh:
-        json.dump(aggregated, fh)
-    print(f"Wrote {len(aggregated)} results to {args.output}")
+        json.dump(reconciled, fh)
+    print(f"Wrote {len(reconciled)} results to {args.output}")
     return 0
