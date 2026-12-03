@@ -9,6 +9,7 @@ the durable fact tables and schema views at report time.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import statistics
 from collections import Counter, defaultdict
@@ -256,7 +257,15 @@ def open_issue_backlog(
     rows = []
     cursor = conn.execute("""
         SELECT issue_number, signature_id, substrate, opened_at,
-               last_reported_occurrences, reopened_count, failure_class
+               last_reported_occurrences, reopened_count, failure_class,
+               COALESCE(s.exemplar_excerpt, '') AS exemplar_excerpt,
+               (SELECT json_group_array(DISTINCT t.nodeid)
+                FROM jobs j
+                JOIN tests t USING (test_id)
+                JOIN configs cfg USING (config_id)
+                WHERE j.signature_id = backlog.signature_id
+                  AND cfg.substrate = backlog.substrate
+                  AND t.nodeid <> '') AS tests
         FROM (
             SELECT i.issue_number     AS issue_number,
                    i.signature_id     AS signature_id,
@@ -274,12 +283,14 @@ def open_issue_backlog(
               ON vc.signature_id = i.signature_id
              AND vc.substrate IN ('*', i.substrate)
             WHERE i.issue_state = 'open'
-        )
+        ) AS backlog
+        LEFT JOIN signatures s USING (signature_id)
         WHERE rn = 1
         ORDER BY opened_at, issue_number
         """)
     for row in cursor:
         payload = dict(row)
+        payload["tests"] = [test for test in json.loads(row["tests"] or "[]") if test]
         payload["age_days"] = _issue_age_days(row["opened_at"], now)
         rows.append(payload)
     return rows

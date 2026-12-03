@@ -318,6 +318,12 @@ def add_metrics_cmds(parser: argparse.ArgumentParser) -> None:
         help="Maximum new issues to create per UTC day.",
     )
     open_issues_parser.add_argument(
+        "--refresh-bodies",
+        action="store_true",
+        help="Re-render the title and body of every open CI-filed issue, not only "
+        "those whose failure count changed.",
+    )
+    open_issues_parser.add_argument(
         "--resolved-cooldown-days",
         default=14,
         type=int,
@@ -755,7 +761,7 @@ def cmd_digest(args: argparse.Namespace) -> int:
         f"https://github.com/{args.repo}/blob/{args.report_ref}/{args.report_path}"
     )
     text = render_digest_markdown(
-        derive_rollups(conn), report_url, open_issue_backlog(conn)
+        derive_rollups(conn), report_url, open_issue_backlog(conn), repo=args.repo
     )
     payload = {"text": text}
     print(json.dumps(payload))
@@ -896,6 +902,7 @@ def cmd_open_issues(args: argparse.Namespace) -> int:
             quiet_close_days=args.quiet_close_days,
             quiet_close_min_runs=args.quiet_close_min_runs,
             rule_notes=rule_notes,
+            refresh_bodies=args.refresh_bodies,
         )
         if not args.dry_run and not args.no_dump:
             dump_database(conn, args.sql)

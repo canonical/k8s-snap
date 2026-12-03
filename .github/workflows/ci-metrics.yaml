@@ -51,6 +51,14 @@ on:
         description: "Issue threshold: minimum distinct runs of a signature/substrate"
         required: false
         default: "1"
+      daily_budget:
+        description: "Maximum new issues to file per UTC day"
+        required: false
+        default: "3"
+      refresh_issue_bodies:
+        description: "Re-render every open CI-filed issue in the current format"
+        required: false
+        default: "false"
       propose_rules:
         description: "Also propose rules for unclassified signatures (otherwise only the Monday cron does)"
         required: false
@@ -88,6 +96,8 @@ jobs:
       # enabling unattended posting.
       METRICS_MIN_OCCURRENCES: ${{ github.event.inputs.min_occurrences || '2' }}
       METRICS_MIN_RUNS: ${{ github.event.inputs.min_runs || '1' }}
+      METRICS_DAILY_BUDGET: ${{ github.event.inputs.daily_budget || '3' }}
+      METRICS_REFRESH_BODIES: ${{ github.event.inputs.refresh_issue_bodies || 'false' }}
     steps:
       - name: Check out trusted code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -172,6 +182,7 @@ jobs:
             --repo "${GITHUB_REPOSITORY}" \
             --min-occurrences "${METRICS_MIN_OCCURRENCES}" \
             --min-runs "${METRICS_MIN_RUNS}" \
+            --daily-budget "${METRICS_DAILY_BUDGET}" \
             --dry-run \
             --json
 
@@ -185,10 +196,16 @@ jobs:
             echo "BOT_TOKEN is required when posting issues" >&2
             exit 1
           fi
+          refresh=()
+          if [ "${METRICS_REFRESH_BODIES}" = "true" ]; then
+            refresh=(--refresh-bodies)
+          fi
           python ci/k8s-ci.py metrics open-issues \
             --repo "${GITHUB_REPOSITORY}" \
             --min-occurrences "${METRICS_MIN_OCCURRENCES}" \
             --min-runs "${METRICS_MIN_RUNS}" \
+            --daily-budget "${METRICS_DAILY_BUDGET}" \
+            "${refresh[@]}" \
             --post \
             --json
 
