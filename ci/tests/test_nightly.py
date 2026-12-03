@@ -241,13 +241,14 @@ class ReconcileJobResultsTests(unittest.TestCase):
         conclusion: str = "success",
         status: str = "completed",
         html_url: str = "https://github.com/o/r/actions/runs/1/job/9",
+        run_attempt: int = 1,
     ) -> dict:
         return {
             "name": name,
             "status": status,
             "conclusion": conclusion,
             "runner_name": "runner-1",
-            "run_attempt": 1,
+            "run_attempt": run_attempt,
             "head_sha": "deadbeef",
             "html_url": html_url,
         }
@@ -350,6 +351,40 @@ class ReconcileJobResultsTests(unittest.TestCase):
         self.assertEqual(
             nightly.reconcile_job_results([artifact_rec], jobs), [artifact_rec]
         )
+
+    def test_replaces_stale_artifact_from_earlier_run_attempt(self):
+        stale = _record(
+            "tests/test_version_upgrades.py::test_version_upgrades",
+            "1",
+            status="success",
+        )
+        current = _record("tests/test_dns.py::test_dns", "2", status="success")
+        jobs = [
+            self._job(
+                "Integration (ubuntu:24.04, amd64, latest/edge) / "
+                "tests/test_version_upgrades.py::test_version_upgrades",
+                conclusion="failure",
+                html_url="https://github.com/o/r/actions/runs/1/job/30",
+                run_attempt=2,
+            ),
+            self._job(
+                "Integration (ubuntu:24.04, amd64, latest/edge) / "
+                "tests/test_dns.py::test_dns",
+                conclusion="failure",
+                run_attempt=2,
+            ),
+        ]
+
+        reconciled = nightly.reconcile_job_results([stale, current], jobs)
+
+        self.assertEqual(len(reconciled), 2)
+        self.assertEqual(reconciled[0]["status"], "failure")
+        self.assertEqual(reconciled[0]["attempt"], "2")
+        self.assertEqual(
+            reconciled[0]["run_url"],
+            "https://github.com/o/r/actions/runs/1/job/30",
+        )
+        self.assertEqual(reconciled[1], current)
 
     def test_synthesizes_failed_prepare_for_empty_cell_and_ignores_placeholders(self):
         jobs = [

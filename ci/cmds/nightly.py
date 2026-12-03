@@ -232,39 +232,68 @@ def _build_job_record(
     return build_result(ctx, status)
 
 
-def reconcile_job_results(records: Iterable[dict], jobs: Iterable[dict]) -> List[dict]:
-    """Synthesize result records for completed Integration jobs missing an artifact."""
-    reconciled = list(records)
-    completed_jobs = [job for job in jobs if job.get("status") == "completed"]
-    covered = {
-        (r.get("os"), r.get("arch"), r.get("channel"), r.get("test"))
-        for r in reconciled
-    }
+def _job_attempt(job: dict) -> int:
+    try:
+        return int(job.get("run_attempt") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _reconcile_test_jobs(reconciled: List[dict], completed_jobs: List[dict]) -> None:
+    index_by_key: Dict[Tuple[Any, Any, Any, Any], int] = {}
+    for idx, r in enumerate(reconciled):
+        key = (r.get("os"), r.get("arch"), r.get("channel"), r.get("test"))
+        prev = index_by_key.get(key)
+        if prev is None or _attempt(r) >= _attempt(reconciled[prev]):
+            index_by_key[key] = idx
+
     for job in completed_jobs:
         parsed = parse_integration_job_name(str(job.get("name") or ""))
-        if parsed is None or parsed in covered:
+        if parsed is None:
             continue
-        covered.add(parsed)
+        job_attempt = _job_attempt(job)
+        existing_idx = index_by_key.get(parsed)
+        if existing_idx is not None:
+            if (_attempt(reconciled[existing_idx]) or 1) >= job_attempt:
+                continue
+            reconciled[existing_idx] = _build_job_record(*parsed, job)
+            continue
+        index_by_key[parsed] = len(reconciled)
         reconciled.append(_build_job_record(*parsed, job))
 
-    covered_cells = {(r.get("os"), r.get("arch"), r.get("channel")) for r in reconciled}
+
+def _reconcile_prepare_jobs(reconciled: List[dict], completed_jobs: List[dict]) -> None:
+    cell_attempts: Dict[Tuple[Any, Any, Any], int] = {}
+    for r in reconciled:
+        cell = (r.get("os"), r.get("arch"), r.get("channel"))
+        cell_attempts[cell] = max(cell_attempts.get(cell, 0), _attempt(r) or 1)
+
     for job in completed_jobs:
         parsed = _parse_integration_job(str(job.get("name") or ""))
         if parsed is None:
             continue
         os_name, arch, channel, job_label = parsed
         conclusion = str(job.get("conclusion") or "")
+        job_attempt = max(_job_attempt(job), 1)
         cell = (os_name, arch, channel)
         if (
             job_label != _PREPARE_ENV_JOB
             or conclusion not in _PREPARE_FAILING_CONCLUSIONS
-            or cell in covered_cells
+            or cell_attempts.get(cell, 0) >= job_attempt
         ):
             continue
-        covered_cells.add(cell)
+        cell_attempts[cell] = job_attempt
         reconciled.append(
             _build_job_record(os_name, arch, channel, _PREPARE_ENV_JOB, job)
         )
+
+
+def reconcile_job_results(records: Iterable[dict], jobs: Iterable[dict]) -> List[dict]:
+    """Synthesize result records for completed Integration jobs missing an artifact."""
+    reconciled = list(records)
+    completed_jobs = [job for job in jobs if job.get("status") == "completed"]
+    _reconcile_test_jobs(reconciled, completed_jobs)
+    _reconcile_prepare_jobs(reconciled, completed_jobs)
     return reconciled
 
 
@@ -392,7 +421,8 @@ def cmd_collect_results(args: argparse.Namespace) -> int:
 
     aggregated = aggregate_results(entries)
     reconciled = reconcile_job_results(aggregated, jobs)
-    synthesized = len(reconciled) - len(aggregated)
+    replaced = sum(1 for old, new in zip(aggregated, reconciled) if old is not new)
+    synthesized = replaced + len(reconciled) - len(aggregated)
     if synthesized:
         print(
             f"::warning::Synthesized {synthesized} result record(s) for jobs without result artifacts",
