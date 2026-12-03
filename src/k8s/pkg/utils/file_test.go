@@ -35,6 +35,8 @@ func TestParseArgumentLine(t *testing.T) {
 		{line: "--key=    ", key: "--key", value: ""},
 		{line: "--key    =", key: "--key", value: "="},
 		{line: "--key    = a value=", key: "--key", value: "= a value="},
+		{line: `--key="value"`, key: "--key", value: "value"},
+		{line: `--key='a<b,c<d'`, key: "--key", value: "a<b,c<d"},
 	} {
 		t.Run(tc.line, func(t *testing.T) {
 			key, value := utils.ParseArgumentLine(tc.line)
