@@ -248,17 +248,29 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo docker image prune --all --force
       - name: Check out code
+        timeout-minutes: 10
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: ${{ needs.prepare.outputs.repo }}
           ref: ${{ needs.prepare.outputs.revision }}
           persist-credentials: false
+      # Keep after code checkout (which cleans the workspace) and under always()
+      # so failure metadata still uploads when code fetch fails.
       - name: Check out CI tooling
+        if: ${{ always() }}
+        timeout-minutes: 10
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: ci-tooling
           persist-credentials: false
       - name: Setup Python
+        id: setup-python
+        continue-on-error: true
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - name: Retry Setup Python
+        if: ${{ steps.setup-python.outcome == 'failure' }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
@@ -447,9 +459,20 @@ jobs:
           JOB_STATUS: ${{ job.status }}
         run: python3 ci-tooling/ci/k8s-ci.py e2e write-result-json --output results/result.json
         shell: bash
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - name: Upload result artifact
+        id: upload-result
         if: ${{ inputs.upload-results && always() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: result-${{ env.test_name }}
           path: results/result.json
           if-no-files-found: warn
+      - name: Retry upload result artifact
+        if: ${{ inputs.upload-results && always() && steps.upload-result.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: result-${{ env.test_name }}
+          path: results/result.json
+          if-no-files-found: warn
+          overwrite: true
