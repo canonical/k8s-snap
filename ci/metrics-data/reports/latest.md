@@ -6,21 +6,23 @@ Data period: `2026-12` (through `2026-12-03T05:38:24Z`)
 
 - Observed failed jobs: 48/7773 = 0.6% (n=7773 jobs) (-2.4 pp)
 - Failure pressure including blocked jobs: 0.6% (n=7773 jobs plus blocked) (-2.4 pp)
-- Top attribution: `unknown` owned by unowned triage (91.7% (n=48 facts) of inspected failures).
+- Top attribution: `test.bug` owned by test owners (70.8% (n=48 facts) of inspected failures).
 
 ## Headline metrics
 
 | Period | Runs | Failed jobs | Failure rate | Scheduled green | PR first-pass | Unclassified | M12 fact coverage |
 |---|---:|---:|---|---|---|---|---|
-| 2026-10 | 8 | 318 | 1.7% (n=18222 jobs) | 0.0% (n=8 runs) | n/a | 4.4% (n=318 facts) | 100.0% (n=318 expected failed jobs) |
-| 2026-11 | 5 | 425 | 3.0% (n=14126 jobs) | 0.0% (n=5 runs) | n/a | 9.4% (n=425 facts) | 100.0% (n=425 expected failed jobs) |
-| 2026-12 | 3 | 48 | 0.6% (n=7773 jobs) | 0.0% (n=3 runs) | n/a | 91.7% (n=48 facts) | 100.0% (n=48 expected failed jobs) |
+| 2026-10 | 8 | 318 | 1.7% (n=18222 jobs) | 0.0% (n=8 runs) | n/a | 3.8% (n=318 facts) | 100.0% (n=318 expected failed jobs) |
+| 2026-11 | 5 | 425 | 3.0% (n=14126 jobs) | 0.0% (n=5 runs) | n/a | 7.5% (n=425 facts) | 100.0% (n=425 expected failed jobs) |
+| 2026-12 | 3 | 48 | 0.6% (n=7773 jobs) | 0.0% (n=3 runs) | n/a | 16.7% (n=48 facts) | 100.0% (n=48 expected failed jobs) |
 
 ## Failure attribution
 
 | Class | Count | Share | Owner |
 |---|---:|---|---|
-| `unknown` | 44 | 91.7% (n=48 facts) | unowned triage |
+| `test.bug` | 34 | 70.8% (n=48 facts) | test owners |
+| `unknown` | 8 | 16.7% (n=48 facts) | unowned triage |
+| `external.dependency` | 2 | 4.2% (n=48 facts) | external dependency |
 | `infra.provisioning` | 2 | 4.2% (n=48 facts) | CI/infra |
 | `product.bug` | 2 | 4.2% (n=48 facts) | product team |
 
@@ -28,7 +30,7 @@ Data period: `2026-12` (through `2026-12-03T05:38:24Z`)
 
 These are report metrics, not appendix material: they show whether apparent improvement came from running less.
 
-- M9 unclassified share: 91.7% (n=48 failed job facts) (+82.3 pp)
+- M9 unclassified share: 16.7% (n=48 failed job facts) (+9.2 pp)
 - M11 jobs blocked by failed `Prepare Environment`: 0 across 0 prepare job(s).
 - M12 failed-job fact coverage: 100.0% (n=48 expected failed jobs).
 - M12 log availability among failed job facts: 95.8% (n=48 failed job facts).
@@ -85,17 +87,17 @@ These are report metrics, not appendix material: they show whether apparent impr
 
 | Signature | Occurrences | Runs | Class | Rule | Tests | Configs | Example |
 |---|---:|---:|---|---|---:|---:|---|
-| `67e65089337e0c18` | 21 | 1 | unknown | _unowned_ | 18 | 6 | [job](https://github.com/canonical/k8s-snap/actions/runs/45514926115/job/138873854138) |
-| `ce41aa9f5a1fbfa9` | 13 | 1 | unknown | _unowned_ | 12 | 5 | [job](https://github.com/canonical/k8s-snap/actions/runs/38657906287/job/116172538016) |
+| `67e65089337e0c18` | 21 | 1 | test.bug/harness_bug | test-registry-fixture | 18 | 6 | [job](https://github.com/canonical/k8s-snap/actions/runs/45514926115/job/138873854138) |
+| `ce41aa9f5a1fbfa9` | 13 | 1 | test.bug/harness_bug | test-registry-fixture | 12 | 5 | [job](https://github.com/canonical/k8s-snap/actions/runs/38657906287/job/116172538016) |
 | `52128313cf55b073` | 4 | 2 | unknown | _unowned_ | 1 | 4 | [job](https://github.com/canonical/k8s-snap/actions/runs/45725848029/job/139595634409) |
-| `0114fa81ec8ad9ae` | 1 | 1 | unknown | _unowned_ | 1 | 1 | [job](https://github.com/canonical/k8s-snap/actions/runs/47000132162/job/143891232714) |
+| `0114fa81ec8ad9ae` | 1 | 1 | external.dependency/artifact_service | external-artifact-service-unable | 1 | 1 | [job](https://github.com/canonical/k8s-snap/actions/runs/47000132162/job/143891232714) |
 | `0e90cd6fe44a85cb` | 1 | 1 | unknown | _unowned_ | 1 | 1 | [job](https://github.com/canonical/k8s-snap/actions/runs/38657906287/job/116172651379) |
 | `2807cefe257bd4ca` | 1 | 1 | product.bug/join_failure | product-join-failure | 1 | 1 | [job](https://github.com/canonical/k8s-snap/actions/runs/39081428042/job/117539079124) |
 | `41a56805a0e2d851` | 1 | 1 | unknown | _unowned_ | 1 | 1 | [job](https://github.com/canonical/k8s-snap/actions/runs/46541976923/job/142283411225) |
 | `7a4b63232208221d` | 1 | 1 | product.bug/cluster_never_ready | product-cluster-never-ready | 1 | 1 | [job](https://github.com/canonical/k8s-snap/actions/runs/45514926115/job/138873384206) |
 | `96e6dfc83ce1e666` | 1 | 1 | unknown | _unowned_ | 1 | 1 | [job](https://github.com/canonical/k8s-snap/actions/runs/46541976923/job/142283411385) |
 | `9752a4b5da618c96` | 1 | 1 | unknown | _unowned_ | 1 | 1 | [job](https://github.com/canonical/k8s-snap/actions/runs/47000132162/job/143891206240) |
-| `f286da8fcade174d` | 1 | 1 | unknown | _unowned_ | 1 | 1 | [job](https://github.com/canonical/k8s-snap/actions/runs/47000132162/job/143890991904) |
+| `f286da8fcade174d` | 1 | 1 | external.dependency/github | external-github-git | 1 | 1 | [job](https://github.com/canonical/k8s-snap/actions/runs/47000132162/job/143890991904) |
 
 ## Open CI-filed issues
 

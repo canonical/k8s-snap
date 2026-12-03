@@ -20,7 +20,7 @@
 ##   Stage A router in metrics/router.py, which runs before these rules.
 ##
 
-version: 4
+version: 5
 
 rules:
   # --- infra.runner: the runner machine itself was unhealthy ---------------
@@ -64,6 +64,18 @@ rules:
     notes: >-
       Another process on the runner, usually unattended-upgrades, held the
       dpkg lock. That is runner state, not the Ubuntu archive.
+
+  - id: infra-lxd-version-packet
+    failure_class: infra.provisioning
+    subclass: lxd
+    excerpt_pattern: error receiving version packet from server
+    examples:
+      - 'stderr: Error: error receiving version packet from server: error reading packet
+        length: 0 of 4: read unix @->/proc/self/fd/23/forkfile.sock: read: connection
+        reset by peer'
+    notes: LXD client failed to receive a version packet from the server/fork helper
+      over unix socket during container operations, indicating a substrate failure in
+      LXD.
 
   # --- external.dependency: a service outside our control failed -----------
 
@@ -144,6 +156,25 @@ rules:
         56.'
     notes: 'Curl failed to download a release asset from github.com due to an external
       network failure (exit status 56: CURLE_RECV_ERROR, connection died).'
+
+  - id: external-github-git
+    failure_class: external.dependency
+    subclass: github
+    excerpt_pattern: 'fatal: unable to access ''https://github\.com/[^'']*'': gnutls_handshake\(\)
+      failed'
+    examples:
+      - '##[error]fatal: unable to access ''https://github.com/canonical/k8s-snap/'':
+        gnutls_handshake() failed: The TLS connection was non-properly terminated.'
+    notes: Git clone or fetch from github.com failed due to a TLS handshake error.
+
+  - id: external-artifact-service-unable
+    failure_class: external.dependency
+    subclass: artifact_service
+    excerpt_pattern: 'Failed to CreateArtifact: Unable to make request'
+    examples:
+      - '##[error]Failed to CreateArtifact: Unable to make request: ECONNRESET'
+    notes: Actions artifact upload failed due to a network error (e.g. ECONNRESET) contacting
+      GitHub's artifact service.
 
   # --- ci.config: our workflow wiring was wrong ----------------------------
 
@@ -418,3 +449,30 @@ rules:
       - 'ModuleNotFoundError: No module named ''subunit'''
     notes: pytest-benchmark loads conftest.py which imports subunit, but the pytest-benchmark
       tox environment does not include subunit in requirements-perf.txt.
+
+  - id: test-registry-fixture
+    failure_class: test.bug
+    subclass: harness_bug
+    confidence: 0.6
+    excerpt_pattern: tar xzvf /tmp/registry_.* returned non-zero exit status
+    examples:
+      - 'subprocess.CalledProcessError: Command ''[''lxc'', ''shell'', ''k8s-integration-1-5e3f47-registry'',
+        ''--'', ''bash'', ''-c'', ''tar xzvf /tmp/registry_v2.8.3_linux_arm64.tar.gz
+        -C /bin/ registry'']'' returned non-zero exit status 2.'
+    notes: >-
+      The registry fixture downloads the registry tarball with curl --fail inside
+      a retry loop, then extracts it outside the loop. curl got a 2xx response
+      whose body was not gzip ("gzip: stdin: not in gzip format"), so the retries
+      never saw a failure. The download source is not the test's fault, but the
+      fix belongs in the fixture: verify the archive inside the retry loop.
+      Confidence is below 1 because the bad body's origin is not in the log.
+
+  - id: test-snap-change-in-progress
+    failure_class: test.bug
+    subclass: race_condition
+    excerpt_pattern: snap "[^"]+" has "[^"]+" change in progress
+    examples:
+      - 'stderr: error: snap "k8s" has "service-control" change in progress'
+    notes: snap operations like remove fail with exit code 10 when snapd is currently
+      executing a service-control or other task on the snap; integration tests must
+      wait for changes to settle or retry.
