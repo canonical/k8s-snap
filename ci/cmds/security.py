@@ -33,6 +33,18 @@ RELEASE_BRANCH = re.compile(r"release-(\d+)\.(\d+)")
 OVERDUE_DAYS = 7
 
 
+# Mattermost caps posts at 16,383 runes; keep attachment text and JSON body safely below
+MAX_TEXT_CHARS = 15_000
+MAX_TEXT_UTF8_BYTES = 18_000
+MAX_NEW_ROWS = 30
+MAX_KNOWN_ROWS_PER_TOOL = 10
+MAX_RESOLVED_ROWS = 20
+TABLE_HEADER = (
+    "| Rule | Tool | Severity | Branch | Description | Age |",
+    "|------|------|----------|--------|-------------|-----|",
+)
+
+
 def add_security_cmds(parser: argparse.ArgumentParser) -> None:
     """Register security-related subcommands to the given CLI parser."""
     security_parser = parser.add_parser("security", help="Security tooling.")
@@ -233,6 +245,170 @@ def format_alert_row(a: dict[str, Any]) -> str:
     )
 
 
+def _fits_budget(text: str) -> bool:
+    return (
+        len(text) <= MAX_TEXT_CHARS and len(text.encode("utf-8")) <= MAX_TEXT_UTF8_BYTES
+    )
+
+
+def _bisect_limit(upper: int, render_at_limit: Any) -> str:
+    """Return the largest limit in 0..upper whose rendered text fits the budget."""
+    best = render_at_limit(0)
+    lo, hi = 1, upper
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        candidate = render_at_limit(mid)
+        if _fits_budget(candidate):
+            best = candidate
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best
+
+
+def _render_known_section(
+    tool_groups: list[tuple[str, int, str, list[str]]],
+    per_tool_limit: int,
+    tool_limit: int,
+) -> tuple[list[str], int]:
+    if not tool_groups:
+        return [], 0
+
+    lines = ["### 📋 KNOWN — previously reported"]
+    if per_tool_limit > 0:
+        shown = 0
+        for tool_name, count, sev_summary, rows in tool_groups:
+            lines.append(f"#### {tool_name} ({count} alerts) — {sev_summary}")
+            lines.extend(TABLE_HEADER)
+            kept = rows[:per_tool_limit]
+            lines.extend(kept)
+            lines.append("")
+            shown += len(kept)
+        return lines, shown
+
+    for tool_name, count, sev_summary, _ in tool_groups[:tool_limit]:
+        lines.append(f"- **{tool_name}** ({count} alerts) — {sev_summary}")
+    if tool_limit < len(tool_groups):
+        lines.append(f"_...and {len(tool_groups) - tool_limit} more tools_")
+    lines.append("")
+    return lines, 0
+
+
+def _render_resolved_section(
+    sorted_resolved: list[str], resolved_limit: int
+) -> list[str]:
+    if not sorted_resolved:
+        return []
+    if resolved_limit == 0:
+        return [f"### ✅ RESOLVED — {len(sorted_resolved)} gone since last run", ""]
+    lines = ["### ✅ RESOLVED — gone since last run"]
+    lines.extend(f"- ~{rid}~" for rid in sorted_resolved[:resolved_limit])
+    if len(sorted_resolved) > resolved_limit:
+        lines.append(f"_...and {len(sorted_resolved) - resolved_limit} more resolved_")
+    lines.append("")
+    return lines
+
+
+def _assemble_text(
+    repo: str,
+    header_line: str,
+    new_rows: list[str],
+    has_new: bool,
+    is_first_run: bool,
+    tool_groups: list[tuple[str, int, str, list[str]]],
+    sorted_resolved: list[str],
+    total_alerts: int,
+    new_limit: int,
+    known_per_tool_limit: int,
+    known_tool_limit: int,
+    resolved_limit: int,
+) -> str:
+    lines = [header_line, ""]
+    if has_new:
+        lines.append("### 🆕 NEW — needs attention")
+        if new_limit > 0:
+            lines.extend(TABLE_HEADER)
+            lines.extend(new_rows[:new_limit])
+        lines.append("")
+    elif not is_first_run:
+        lines.extend(["### 🆕 No new alerts since last run", ""])
+
+    known_lines, shown_known = _render_known_section(
+        tool_groups, known_per_tool_limit, known_tool_limit
+    )
+    lines.extend(known_lines)
+
+    shown_new = new_limit if has_new else 0
+    omitted = total_alerts - (shown_new + shown_known)
+    if omitted > 0:
+        noun = "alert" if omitted == 1 else "alerts"
+        alerts_url = f"https://github.com/{repo}/security/code-scanning"
+        lines.extend(
+            [
+                f"_...and {omitted} {noun} omitted · [View all code scanning alerts]({alerts_url})_",
+                "",
+            ]
+        )
+
+    lines.extend(_render_resolved_section(sorted_resolved, resolved_limit))
+    workflow_url = f"https://github.com/{repo}/actions/workflows/security-triage.yaml"
+    lines.append(f"---\n_Repo: `{repo}` · [Workflow run]({workflow_url})_")
+    return "\n".join(lines)
+
+
+def _fit_message_text(
+    repo: str,
+    header_line: str,
+    new_rows: list[str],
+    has_new: bool,
+    is_first_run: bool,
+    tool_groups: list[tuple[str, int, str, list[str]]],
+    sorted_resolved: list[str],
+    total_alerts: int,
+) -> str:
+    """Shrink KNOWN before NEW so new alerts stay visible when the post budget is tight."""
+    new_limit = len(new_rows)
+    tool_limit = len(tool_groups)
+    resolved_limit = min(len(sorted_resolved), MAX_RESOLVED_ROWS)
+
+    def render(
+        nl: int = new_limit,
+        kpt: int = 0,
+        ktl: int = tool_limit,
+        rl: int = resolved_limit,
+    ) -> str:
+        return _assemble_text(
+            repo,
+            header_line,
+            new_rows,
+            has_new,
+            is_first_run,
+            tool_groups,
+            sorted_resolved,
+            total_alerts,
+            nl,
+            kpt,
+            ktl,
+            rl,
+        )
+
+    known_steps = (MAX_KNOWN_ROWS_PER_TOOL, 5, 0) if tool_groups else (0,)
+    for kpt in known_steps:
+        text = render(kpt=kpt)
+        if _fits_budget(text):
+            return text
+
+    if resolved_limit > 0:
+        text = render(rl=0)
+        if _fits_budget(text):
+            return text
+
+    if tool_limit > 0 and _fits_budget(render(ktl=0, rl=0)):
+        return _bisect_limit(tool_limit, lambda ktl: render(ktl=ktl, rl=0))
+
+    return _bisect_limit(new_limit, lambda nl: render(nl=nl, ktl=0, rl=0))
+
+
 def build_message(
     repo: str,
     all_alerts: list[dict[str, Any]],
@@ -243,75 +419,51 @@ def build_message(
     """Build the full Mattermost webhook payload with new/known/resolved sections."""
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
-    new_alerts = [a for a in all_alerts if a["id"] in new_ids]
+    new_alerts = sorted(
+        (a for a in all_alerts if a["id"] in new_ids), key=severity_sort_key
+    )
     known_alerts = [a for a in all_alerts if a["id"] not in new_ids]
 
-    new_alerts.sort(key=severity_sort_key)
-    known_alerts.sort(key=severity_sort_key)
+    by_tool: dict[str, list[dict[str, Any]]] = {}
+    for a in known_alerts:
+        by_tool.setdefault(a["tool"], []).append(a)
+    tool_groups: list[tuple[str, int, str, list[str]]] = []
+    for tool_name, tool_alerts in sorted(by_tool.items()):
+        tool_alerts.sort(key=severity_sort_key)
+        tool_groups.append(
+            (
+                tool_name,
+                len(tool_alerts),
+                _severity_summary(tool_alerts),
+                [format_alert_row(a) for a in tool_alerts[:MAX_KNOWN_ROWS_PER_TOOL]],
+            )
+        )
 
-    # Header stats
     total = len(all_alerts)
     n_new = len(new_alerts)
     n_resolved = len(resolved_ids)
     n_critical = sum(1 for a in all_alerts if a["severity"].lower() == "critical")
     n_high = sum(1 for a in all_alerts if a["severity"].lower() == "high")
 
-    lines = []
-    lines.append(
+    header_line = (
         f"📊 **{total}** open"
         + (f" · 🆕 **{n_new}** new" if n_new else "")
         + (f" · ✅ **{n_resolved}** resolved" if n_resolved else "")
         + (f" · 🔥 {n_critical} critical" if n_critical else "")
         + (f" · 🔴 {n_high} high" if n_high else "")
     )
-    lines.append("")
+    new_rows = [format_alert_row(a) for a in new_alerts[:MAX_NEW_ROWS]]
+    text = _fit_message_text(
+        repo,
+        header_line,
+        new_rows,
+        bool(new_alerts),
+        is_first_run,
+        tool_groups,
+        sorted(resolved_ids),
+        total,
+    )
 
-    # NEW section — always expanded, full detail
-    if new_alerts:
-        lines.append("### 🆕 NEW — needs attention")
-        lines.append("| Rule | Tool | Severity | Branch | Description | Age |")
-        lines.append("|------|------|----------|--------|-------------|-----|")
-        for a in new_alerts:
-            lines.append(format_alert_row(a))
-        lines.append("")
-    elif not is_first_run:
-        lines.append("### 🆕 No new alerts since last run")
-        lines.append("")
-
-    # KNOWN section — expandable by tool
-    if known_alerts:
-        # Group by tool
-        by_tool: dict[str, list[dict[str, Any]]] = {}
-        for a in known_alerts:
-            by_tool.setdefault(a["tool"], []).append(a)
-
-        lines.append("### 📋 KNOWN — previously reported")
-        for tool_name, tool_alerts in sorted(by_tool.items()):
-            tool_alerts.sort(key=severity_sort_key)
-            sev_summary = _severity_summary(tool_alerts)
-            lines.append(
-                f"#### {tool_name} ({len(tool_alerts)} alerts) — {sev_summary}"
-            )
-            lines.append("| Rule | Tool | Severity | Branch | Description | Age |")
-            lines.append("|------|------|----------|--------|-------------|-----|")
-            for a in tool_alerts:
-                lines.append(format_alert_row(a))
-            lines.append("")
-
-    # RESOLVED section
-    if resolved_ids:
-        lines.append("### ✅ RESOLVED — gone since last run")
-        for rid in sorted(resolved_ids):
-            lines.append(f"- ~{rid}~")
-        lines.append("")
-
-    # Footer
-    workflow_url = f"https://github.com/{repo}/actions/workflows/security-triage.yaml"
-    lines.append(f"---\n_Repo: `{repo}` · [Workflow run]({workflow_url})_")
-
-    text = "\n".join(lines)
-
-    # Color based on severity
     if n_critical > 0 or any(a["severity"].lower() == "critical" for a in new_alerts):
         color = "#FF0000"
         status_emoji = "🚨"
@@ -322,13 +474,11 @@ def build_message(
         color = "#36A64F"
         status_emoji = "✅"
 
-    title = f"{status_emoji} Security Triage — {today}"
-
     return {
         "attachments": [
             {
                 "fallback": f"Security Triage {today}: {total} alerts, {n_new} new, {n_resolved} resolved",
-                "title": title,
+                "title": f"{status_emoji} Security Triage — {today}",
                 "text": text,
                 "color": color,
             }
