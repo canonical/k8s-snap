@@ -60,3 +60,34 @@ def test_filter_k8s_apparmor_denials():
         pod_line,
         hugepages_write,
     ]
+
+
+def test_filter_flags_audit_drops_near_k8s_activity():
+    distant_boot_drop = "kernel: kauditd_printk_skb: 14 callbacks suppressed"
+    filler = [
+        f'audit: type=1400 audit(2.{i}:{i}): apparmor="DENIED" profile="/usr/sbin/rsyslogd"'
+        for i in range(util._AUDIT_SUPPRESSED_WINDOW + 5)
+    ]
+    k8s_status = (
+        'audit: type=1400 audit(3.1:50): apparmor="STATUS" '
+        'operation="profile_load" name="snap.k8s.containerd"'
+    )
+    nearby_drop = "kernel: kauditd_printk_skb: 6 callbacks suppressed"
+    backlog_drop = "kernel: audit: backlog limit exceeded"
+    next_stream_boot_drop = "[   10.000000] kauditd_printk_skb: 9 callbacks suppressed"
+
+    sample = "\n".join(
+        [
+            distant_boot_drop,
+            *filler,
+            k8s_status,
+            nearby_drop,
+            backlog_drop,
+            util._AUDIT_STREAM_SEPARATOR,
+            next_stream_boot_drop,
+        ]
+    )
+    # The auditd backlog notice is unrelated to dmesg and stays ignored.
+    assert util._filter_k8s_apparmor_denials(sample) == [
+        nearby_drop,
+    ]
