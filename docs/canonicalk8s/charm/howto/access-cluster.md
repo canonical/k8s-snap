@@ -78,10 +78,10 @@ kubectl get nodes
 ## Use kubectl on a control-plane unit
 
 Alternatively, every {{product}} node includes `kubectl`, so you do not need to install
-anything. Run it through `juju ssh` on a control-plane unit:
+anything. Run it through `juju exec` on a control-plane unit:
 
 ```
-juju ssh k8s/leader -- sudo k8s kubectl get nodes
+juju exec --unit k8s/leader -- sudo k8s kubectl get nodes
 ```
 
 All nodes should report a `Ready` status.
