@@ -954,7 +954,7 @@ def prepare_instance_apparmor_denials(instance: harness.Instance) -> List[str]:
 
 def prepare_host_apparmor_denials() -> List[str]:
     """Disable kernel audit printk rate limiting on CI LXD hosts and snapshot baseline."""
-    if config.SUBSTRATE == "lxd" and os.getenv("CI"):
+    if config.SUBSTRATE == "lxd":
         run(
             [
                 "sudo",
