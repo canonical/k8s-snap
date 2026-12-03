@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from metrics.issues import Candidate  # noqa: E402
 from metrics.report import (  # noqa: E402
     render_catalogue_markdown,
     render_digest_markdown,
@@ -279,6 +280,51 @@ class RollupReportTest(unittest.TestCase):
         )
         self.assertIn("Where they come from: 1 product bug.", digest)
         self.assertNotIn("pp", digest)
+
+    def test_digest_groups_the_not_yet_filed_queue_by_cause(self) -> None:
+        conn = _db()
+        _insert_run(conn, 100, jobs_total=10, jobs_success=9, jobs_failure=1)
+
+        def candidate(sig: str, rule: str, jobs: int, test: str) -> Candidate:
+            return Candidate(
+                signature_id=sig,
+                substrate="lxd",
+                failure_class="product.bug",
+                rule_id=rule,
+                confidence=1.0,
+                occurrences=jobs,
+                runs_seen=1,
+                tests_affected=1,
+                configs_affected=1,
+                first_seen="",
+                last_seen="",
+                exemplar_excerpt="AssertionError: node never ready",
+                rule_notes="",
+                flaky=False,
+                run_urls=(),
+                matrix_cells=(),
+                test_selectors=(test,),
+                source_paths=(),
+                failures=(("2026-10-12", "job", f"https://x/runs/1/job/{sig}"),),
+            )
+
+        pending = [
+            candidate("a1", "product-node-never-ready", 6, "tests/t.py::test_a"),
+            candidate("a2", "product-node-never-ready", 4, "tests/t.py::test_b"),
+            candidate("b1", "product-join-failure", 3, "tests/t.py::test_c"),
+        ]
+
+        digest = render_digest_markdown(derive_rollups(conn), pending=pending)
+
+        self.assertIn("**Not yet filed: 3 recurring failures in 13 jobs**", digest)
+        self.assertIn(
+            "| node never ready | product bug | 2 | 10 | 1 | "
+            "[`test_a`: node never ready](https://x/runs/1/job/a1) |",
+            digest,
+        )
+        self.assertLess(
+            digest.index("node never ready |"), digest.index("join failure |")
+        )
 
     def test_digest_handles_no_data_and_no_report_url(self) -> None:
         digest = render_digest_markdown([])

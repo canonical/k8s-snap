@@ -162,6 +162,8 @@ class MetricsCommandTest(unittest.TestCase):
                 repo="canonical/k8s-snap",
                 report_ref="ci-metrics",
                 report_path="ci/metrics-data/reports/latest.md",
+                min_occurrences=0,
+                min_runs=1,
                 webhook=None,
             )
 

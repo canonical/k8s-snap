@@ -1054,6 +1054,34 @@ def _spread_by_rule(candidates: Iterable[Candidate]) -> List[Candidate]:
     return first + rest
 
 
+def pending_candidates(
+    conn: sqlite3.Connection,
+    *,
+    min_occurrences: int = DEFAULT_MIN_OCCURRENCES,
+    min_runs: int = DEFAULT_MIN_RUNS,
+) -> List[Candidate]:
+    """Return eligible signatures that have no issue yet, most failures first.
+
+    These are what the bridge would file next if the daily budget allowed;
+    the digest lists them so the team sees the queue, not just what was filed.
+    """
+
+    conn.row_factory = sqlite3.Row
+    tracked = {
+        (row[0], row[1])
+        for row in conn.execute("SELECT signature_id, substrate FROM issues")
+    }
+    pending = [
+        candidate
+        for candidate in _candidate_rows(
+            conn, min_occurrences=min_occurrences, min_runs=min_runs
+        )
+        if (candidate.signature_id, candidate.substrate) not in tracked
+        and MARKER_SUBSTRATE_RE.fullmatch(candidate.substrate)
+    ]
+    return sorted(pending, key=lambda c: (-c.occurrences, c.signature_id))
+
+
 def _candidate_tested_commits(
     conn: sqlite3.Connection, candidate: Candidate
 ) -> Tuple[Tuple[str, ...], bool]:

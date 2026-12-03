@@ -95,6 +95,7 @@ def render_digest_markdown(
     report_url: Optional[str] = None,
     open_issue_rows: Optional[Sequence[Dict[str, Any]]] = None,
     repo: Optional[str] = None,
+    pending: Optional[Sequence[Any]] = None,
 ) -> str:
     """Render the Mattermost digest: a few plain sentences and the open issues.
 
@@ -121,10 +122,73 @@ def render_digest_markdown(
             issue_url=issue_url,
         )
     )
+    if pending:
+        lines.append("")
+        lines.extend(_pending_section(pending))
     if report_url:
         lines.append("")
         lines.append(f"[Full report and signature catalogue]({report_url})")
     return "\n".join(lines) + "\n"
+
+
+MAX_PENDING_GROUPS = 8
+
+
+def _pending_section(pending: Sequence[Any]) -> List[str]:
+    """Group eligible, not-yet-filed signatures by the rule that classified them.
+
+    One incident often spreads one cause over many tests (a node that never
+    becomes Ready fails every test that waits for it), so a row per rule says
+    more than a row per signature.
+    """
+
+    groups: Dict[str, List[Any]] = {}
+    for candidate in pending:
+        groups.setdefault(candidate.rule_id, []).append(candidate)
+    ranked = sorted(
+        groups.items(),
+        key=lambda item: (-sum(c.occurrences for c in item[1]), item[0]),
+    )
+    jobs = sum(c.occurrences for c in pending)
+    lines = [
+        f"**Not yet filed: {len(pending)} recurring failures in {jobs} jobs**",
+        "",
+        "| Cause | Type | Variants | Jobs | Runs | Example |",
+        "|---|---|---:|---:|---:|---|",
+    ]
+    for rule_id, members in ranked[:MAX_PENDING_GROUPS]:
+        example = max(members, key=lambda c: (c.occurrences, c.last_seen))
+        runs = {_run_of(url) for c in members for _s, _j, url in c.failures}
+        what = describe.describe(example.test_selectors, example.exemplar_excerpt)
+        if example.failures:
+            what = f"[{what.replace(']', ')')}]({example.failures[0][2]})"
+        lines.append(
+            "| {cause} | {klass} | {count} | {jobs} | {runs} | {what} |".format(
+                cause=_cause(rule_id),
+                klass=describe.class_name(example.failure_class),
+                count=len(members),
+                jobs=sum(c.occurrences for c in members),
+                runs=len(runs) or max(c.runs_seen for c in members),
+                what=what.replace("|", "\\|"),
+            )
+        )
+    if len(ranked) > MAX_PENDING_GROUPS:
+        lines.append("")
+        lines.append(f"…and {len(ranked) - MAX_PENDING_GROUPS} more causes.")
+    return lines
+
+
+def _cause(rule_id: str) -> str:
+    """``product-node-never-ready`` -> "node never ready"."""
+
+    words = rule_id.split("-")
+    if words and words[0] in ("infra", "external", "ci", "product", "test"):
+        words = words[1:]
+    return " ".join(words) or rule_id
+
+
+def _run_of(job_url: str) -> str:
+    return job_url.split("/job/", 1)[0]
 
 
 def _period_name(period: str) -> str:

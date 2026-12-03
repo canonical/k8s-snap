@@ -106,5 +106,10 @@ These are report metrics, not appendix material: they show whether apparent impr
 | #3555 | `test_feature_controller`: `k8s status --wait-ready` exited 1: Error: Failed to retrieve the cluster status. | product bug | 9 | today |
 | #3556 | 19 tests: `tar xzvf /tmp/registry_v2.8.3_linux_amd64.tar.gz -C /bin/ r…` exited 2 | test bug | 22 | today |
 | #3557 | 13 tests: `tar xzvf /tmp/registry_v2.8.3_linux_arm64.tar.gz -C /bin/ r…` exited 2 | test bug | 14 | today |
+| #3558 | `test_join_with_custom_token_name`: `assert is_node_ready(control_node, node_name)` failed | product bug | 7 | today |
+| #3559 | `test_feature_upgrades_inplace`: Failed to meet condition | product bug | 83 | today |
+| #3560 | `test_vault_certificates`: `k8s kubectl apply -f -` exited 1: error: error validating "STDIN": error validating data: failed to download… | product bug | 4 | today |
+| #3561 | `test_version_upgrades`: Services have restarted more than 0 time(s): kubelet (2 restarts) | product bug | 11 | today |
+| #3562 | `test_version_upgrades`: Panic/segfault traces found in service logs | product bug | 51 | today |
 
 _Derived from durable facts at report time. Rollup v1._
