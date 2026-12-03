@@ -185,16 +185,33 @@ class LXDHarness(Harness):
         return instance
 
     def _launch_instance(self, instance_id: str, launch_lxd_command: list) -> None:
-        def _cleanup_before_retry(retry_state) -> None:
-            if retry_state.attempt_number > 1:
-                self._delete_instance_if_exists(instance_id)
+        cleanup_failed = False
 
-        stubbornly(
-            retries=3,
-            delay_s=1,
-            reraise=True,
-            before=_cleanup_before_retry,
-        ).exec(launch_lxd_command, timeout=600)
+        def _cleanup_before_retry(retry_state) -> None:
+            nonlocal cleanup_failed
+            if retry_state.attempt_number > 1:
+                try:
+                    self._delete_instance_if_exists(instance_id)
+                except Exception:
+                    cleanup_failed = True
+                    raise
+
+        try:
+            stubbornly(
+                retries=3,
+                delay_s=1,
+                reraise=True,
+                before=_cleanup_before_retry,
+            ).exec(launch_lxd_command, timeout=600)
+        except Exception:
+            if not cleanup_failed:
+                try:
+                    self._delete_instance_if_exists(instance_id)
+                except Exception:
+                    LOG.warning(
+                        "Failed to clean up partial LXD container %s.", instance_id
+                    )
+            raise
 
     def _delete_instance_if_exists(self, instance_id: str) -> None:
         try:
@@ -217,8 +234,6 @@ class LXDHarness(Harness):
             )
             if "not found" not in f"{stderr}\n{stdout}".lower():
                 raise
-        except subprocess.TimeoutExpired:
-            LOG.warning("LXC container removal timed out.")
 
     def _configure_profile(self, profile_name: str, profile_config: str):
         LOG.debug("Checking for LXD profile %s", profile_name)

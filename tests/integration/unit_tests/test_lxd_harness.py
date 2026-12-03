@@ -134,6 +134,7 @@ def test_lxd_launch_all_attempts_timeout_propagates_last_error(mock_run, _mock_s
         ["lxc", "launch"],
         ["lxc", "rm"],
         ["lxc", "launch"],
+        ["lxc", "rm"],
     ]
 
 
@@ -164,3 +165,33 @@ def test_lxd_launch_delete_unexpected_error_raises_harness_error(mock_run, _mock
 
     with pytest.raises(HarnessError):
         harness.new_instance()
+
+
+@patch("time.sleep")
+@patch("subprocess.run")
+def test_lxd_launch_delete_timeout_aborts_retry(mock_run, _mock_sleep):
+    mock_run.return_value = subprocess.CompletedProcess(
+        args=[], returncode=0, stdout=b"", stderr=b""
+    )
+    harness = LXDHarness()
+    mock_run.reset_mock()
+
+    rm_timeout = subprocess.TimeoutExpired(cmd=["lxc", "rm"], timeout=300)
+
+    def side_effect(cmd, **kwargs):
+        if cmd[:2] == ["lxc", "launch"]:
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=600)
+        if cmd[:2] == ["lxc", "rm"]:
+            raise rm_timeout
+        return subprocess.CompletedProcess(
+            args=cmd, returncode=0, stdout=b"", stderr=b""
+        )
+
+    mock_run.side_effect = side_effect
+
+    with pytest.raises(subprocess.TimeoutExpired) as exc_info:
+        harness.new_instance()
+
+    assert exc_info.value is rm_timeout
+    lifecycle_cmds = [c.args[0][:2] for c in mock_run.call_args_list]
+    assert lifecycle_cmds == [["lxc", "launch"], ["lxc", "rm"]]
