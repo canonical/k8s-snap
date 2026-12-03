@@ -29,13 +29,17 @@ All runtime config is via `TEST_*` environment variables. Key variables:
 | `TEST_VERSION_UPGRADE_CHANNELS` | _(none)_ | Space-separated channel list for upgrade tests |
 | `TEST_INSPECTION_REPORTS_DIR` | _(none)_ | Directory for post-test inspection reports |
 | `TEST_MULTIPASS_IMAGE` | `22.04` | Multipass image; a `core:` image (e.g. `core:core24`) runs the nodes on Ubuntu Core |
+| `TEST_SNAPD_SNAP` | _(none)_ | Local snapd `.snap` installed with `--dangerous` on each node before the snap under test |
+| `TEST_SNAPD_CHANNEL` | _(none)_ | snapd channel to install on each node before the snap under test |
 
 Constants (paths, URLs, versions) live in `tests/test_util/config.py`. Read it before
 adding new configuration values.
 
 To run the tests on Ubuntu Core, use the strict snap on Multipass Core VMs. Core has no
 apt or curl, so the registry mirror and snap preloading must be off and in-instance HTTP
-requests must use `util.http_request_cmd` instead of `curl`:
+requests must use `util.http_request_cmd` instead of `curl`. Stacked pod profiles need a
+snapd with `docker-support` stacking rules, so point `TEST_SNAPD_SNAP` at one until a
+release has them:
 
 ```bash
 TEST_SUBSTRATE=multipass TEST_MULTIPASS_IMAGE=core:core24 TEST_VARIANT=strict \
