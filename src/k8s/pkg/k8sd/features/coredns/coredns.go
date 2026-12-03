@@ -6,9 +6,12 @@ import (
 	"strings"
 
 	"github.com/canonical/k8s/pkg/client/helm"
+	"github.com/canonical/k8s/pkg/client/kubernetes"
 	"github.com/canonical/k8s/pkg/k8sd/types"
+	"github.com/canonical/k8s/pkg/log"
 	"github.com/canonical/k8s/pkg/snap"
 	"github.com/canonical/k8s/pkg/utils"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
@@ -26,6 +29,8 @@ const (
 // ApplyDNS will uninstall CoreDNS from the cluster if dns.Enabled is false.
 // ApplyDNS will install or refresh CoreDNS if dns.Enabled is true.
 // ApplyDNS will return the ClusterIP address of the coredns service, if successful.
+// ApplyDNS will let Kubernetes allocate a new ClusterIP if the stored one was taken by another Service,
+// unless the user chose the stored one (dns.ServiceIPPinned), in which case it returns an error.
 // ApplyDNS will always return a FeatureStatus indicating the current status of the
 // deployment.
 // ApplyDNS returns an error if anything fails. The error is also wrapped in the .Message field of the
@@ -49,11 +54,30 @@ func ApplyDNS(ctx context.Context, snap snap.Snap, dns types.DNS, kubelet types.
 		}, "", nil
 	}
 
+	client, err := snap.KubernetesClient("")
+	if err != nil {
+		err = fmt.Errorf("failed to create kubernetes client: %w", err)
+		return types.FeatureStatus{
+			Enabled: false,
+			Version: ImageTag,
+			Message: fmt.Sprintf(deployFailedMsgTmpl, err),
+		}, "", err
+	}
+
+	clusterIP, err := serviceIP(ctx, client, dns, kubelet)
+	if err != nil {
+		return types.FeatureStatus{
+			Enabled: false,
+			Version: ImageTag,
+			Message: fmt.Sprintf(deployFailedMsgTmpl, err),
+		}, "", err
+	}
+
 	serviceValues := map[string]any{
 		"name":      "coredns",
-		"clusterIP": kubelet.GetClusterDNS(),
+		"clusterIP": clusterIP,
 	}
-	if err := keepDeployedDynamicClusterIP(ctx, snap, m, kubelet.GetClusterDNS(), serviceValues); err != nil {
+	if err := keepDeployedDynamicClusterIP(ctx, snap, m, clusterIP, serviceValues); err != nil {
 		return types.FeatureStatus{
 			Enabled: false,
 			Version: ImageTag,
@@ -204,16 +228,6 @@ func ApplyDNS(ctx context.Context, snap snap.Snap, dns types.DNS, kubelet types.
 			Message: fmt.Sprintf(deployFailedMsgTmpl, err),
 		}, "", err
 	}
-
-	client, err := snap.KubernetesClient("")
-	if err != nil {
-		err = fmt.Errorf("failed to create kubernetes client: %w", err)
-		return types.FeatureStatus{
-			Enabled: false,
-			Version: ImageTag,
-			Message: fmt.Sprintf(deployFailedMsgTmpl, err),
-		}, "", err
-	}
 	dnsIP, err := client.GetServiceClusterIP(ctx, "coredns", Chart.Namespace)
 	if err != nil {
 		err = fmt.Errorf("failed to retrieve the coredns service: %w", err)
@@ -229,6 +243,42 @@ func ApplyDNS(ctx context.Context, snap snap.Snap, dns types.DNS, kubelet types.
 		Version: ImageTag,
 		Message: fmt.Sprintf(enabledMsgTmpl, dnsIP),
 	}, dnsIP, err
+}
+
+// serviceIP returns the ClusterIP for CoreDNS, keeping the stored IP unless another Service took
+// it while DNS was disabled. Auto-assigned IPs are cleared to reallocate; pinned IPs return an error.
+func serviceIP(ctx context.Context, client *kubernetes.Client, dns types.DNS, kubelet types.Kubelet) (string, error) {
+	ip := kubelet.GetClusterDNS()
+	if ip == "" {
+		return "", nil
+	}
+
+	svc, found, err := client.FindServiceByClusterIP(ctx, ip)
+	if err != nil {
+		return "", fmt.Errorf("failed to check whether DNS service IP %s is in use: %w", ip, err)
+	}
+	if !found {
+		if !dns.GetServiceIPPinned() {
+			liveIP, err := client.GetServiceClusterIP(ctx, "coredns", Chart.Namespace)
+			if err != nil && !apierrors.IsNotFound(err) {
+				return "", fmt.Errorf("failed to retrieve the coredns service: %w", err)
+			}
+			if liveIP != "" && liveIP != corev1.ClusterIPNone {
+				return liveIP, nil
+			}
+		}
+		return ip, nil
+	}
+	if svc.Namespace == Chart.Namespace && svc.Name == "coredns" {
+		return ip, nil
+	}
+
+	owner := svc.Namespace + "/" + svc.Name
+	if dns.GetServiceIPPinned() {
+		return "", fmt.Errorf("DNS service IP %s is already allocated to Service %s; delete that Service, or disable DNS and set a different dns.service-ip (an empty value lets Kubernetes pick one)", ip, owner)
+	}
+	log.FromContext(ctx).Info("DNS service IP is taken by another Service, allocating a new one", "ip", ip, "service", owner)
+	return "", nil
 }
 
 // keepDeployedDynamicClusterIP keeps a dynamic (empty) deployed clusterIP if the live Service already
