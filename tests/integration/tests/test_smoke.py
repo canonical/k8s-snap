@@ -128,8 +128,27 @@ def test_smoke(instances: List[harness.Instance]):
         _verify_strict_pod_confinement(instance)
 
 
+# Capabilities dropped from strict containerd's bounding set:
+# SYS_MODULE(16), SYS_RAWIO(17), SYS_PACCT(20), SYS_BOOT(22), AUDIT_CONTROL(30), MAC_OVERRIDE(32), MAC_ADMIN(33).
+STRICT_DROPPED_CAPS_MASK = (
+    (1 << 16) | (1 << 17) | (1 << 20) | (1 << 22) | (1 << 30) | (1 << 32) | (1 << 33)
+)
+# Capabilities preserved for CNI, NTP/PTP edge daemons, and privileged eBPF agents:
+# SYS_ADMIN(21), SYS_TIME(25), PERFMON(38), BPF(39).
+STRICT_RETAINED_CAPS_MASK = (1 << 21) | (1 << 25) | (1 << 38) | (1 << 39)
+
+
+def _parse_proc_status(raw: str) -> dict:
+    fields = {}
+    for line in raw.splitlines():
+        if ":" in line:
+            key, val = line.split(":", 1)
+            fields[key.strip()] = val.strip()
+    return fields
+
+
 def _verify_strict_pod_confinement(instance: harness.Instance) -> None:
-    """Verify pod AppArmor profiles and that a kubectl exec process can signal the workload."""
+    """Verify strict pod AppArmor stacking, default seccomp, and capability ceiling."""
     cilium_attr = instance.exec(
         [
             "k8s",
@@ -195,6 +214,32 @@ spec:
             attr == "cri-containerd.apparmor.d//&snap.k8s.containerd (enforce)"
         ), f"Expected {path} stacked on the snap profile, got {attr!r}"
 
+    pod_status = _parse_proc_status(
+        instance.exec(
+            [
+                "k8s",
+                "kubectl",
+                "exec",
+                "strict-apparmor-check",
+                "--",
+                "cat",
+                "/proc/1/status",
+            ],
+            capture_output=True,
+            text=True,
+        ).stdout
+    )
+    LOG.info(
+        "Strict non-root pod Seccomp=%s CapBnd=%s",
+        pod_status.get("Seccomp"),
+        pod_status.get("CapBnd"),
+    )
+    assert (
+        pod_status.get("Seccomp") == "2"
+    ), f"Expected RuntimeDefault seccomp (Seccomp=2) on unprivileged pod, got {pod_status.get('Seccomp')!r}"
+    assert (
+        int(pod_status["CapBnd"], 16) & STRICT_DROPPED_CAPS_MASK == 0
+    ), f"Expected unprivileged CapBnd to exclude dropped caps, got {pod_status['CapBnd']}"
     instance.exec(
         ["k8s", "kubectl", "exec", "strict-apparmor-check", "--", "kill", "-TERM", "1"]
     )
@@ -211,3 +256,78 @@ spec:
     instance.exec(
         ["k8s", "kubectl", "delete", "pod", "strict-apparmor-check", "--wait=true"]
     )
+
+    priv_manifest = """apiVersion: v1
+kind: Pod
+metadata:
+  name: strict-privileged-check
+  namespace: default
+spec:
+  restartPolicy: Never
+  containers:
+    - name: app
+      image: ghcr.io/containerd/busybox:1.28
+      command: ["sh", "-c", "trap 'exit 0' TERM; while true; do sleep 1; done"]
+      securityContext:
+        privileged: true
+"""
+    instance.exec(
+        ["k8s", "kubectl", "apply", "-f", "-"],
+        input=priv_manifest.encode(),
+    )
+    instance.exec(
+        [
+            "k8s",
+            "kubectl",
+            "wait",
+            "--for=condition=Ready",
+            "pod/strict-privileged-check",
+            "--timeout=180s",
+        ]
+    )
+    priv_status = _parse_proc_status(
+        instance.exec(
+            [
+                "k8s",
+                "kubectl",
+                "exec",
+                "strict-privileged-check",
+                "--",
+                "cat",
+                "/proc/1/status",
+            ],
+            capture_output=True,
+            text=True,
+        ).stdout
+    )
+    LOG.info(
+        "Strict privileged pod Seccomp=%s CapBnd=%s CapEff=%s",
+        priv_status.get("Seccomp"),
+        priv_status.get("CapBnd"),
+        priv_status.get("CapEff"),
+    )
+    for field in ("CapBnd", "CapEff", "CapPrm"):
+        mask = int(priv_status[field], 16)
+        assert (
+            mask & STRICT_DROPPED_CAPS_MASK == 0
+        ), f"Expected privileged {field} to lack dropped caps, got {priv_status[field]}"
+        assert (
+            mask & STRICT_RETAINED_CAPS_MASK == STRICT_RETAINED_CAPS_MASK
+        ), f"Expected privileged {field} to retain CNI/eBPF/time caps, got {priv_status[field]}"
+
+    try:
+        # Strict containerd keeps RuntimeDefault for privileged pods (upstream drops it).
+        assert (
+            priv_status.get("Seccomp") == "2"
+        ), f"Expected RuntimeDefault seccomp (Seccomp=2) on privileged pod, got {priv_status.get('Seccomp')!r}"
+    finally:
+        instance.exec(
+            [
+                "k8s",
+                "kubectl",
+                "delete",
+                "pod",
+                "strict-privileged-check",
+                "--wait=true",
+            ]
+        )
