@@ -50,6 +50,34 @@ func TestServiceArgsController(t *testing.T) {
 		g.Expect(s.RestartServicesCalledWith).To(BeEmpty())
 	})
 
+	t.Run("NoRestartWhenSingleQuotedArgsMatch", func(t *testing.T) {
+		g := NewWithT(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		dir := t.TempDir()
+		args := "--cluster-dns=\"10.152.183.193\"\n--eviction-hard='memory.available<100Mi,nodefs.available<1Gi'\n"
+		g.Expect(os.WriteFile(filepath.Join(dir, "kubelet"), []byte(args), 0o600)).To(Succeed())
+
+		s := &mock.Snap{Mock: mock.Mock{ServiceArgumentsDir: dir}}
+		ctrl, triggerCh := newCtrl(s, []string{"kubelet"}, func(_ context.Context, _ string) (map[string]string, error) {
+			return map[string]string{
+				"--cluster-dns":   "10.152.183.193",
+				"--eviction-hard": "memory.available<100Mi,nodefs.available<1Gi",
+			}, nil
+		})
+		go ctrl.Run(ctx)
+
+		triggerCh <- time.Now()
+		select {
+		case <-ctrl.ReconciledCh():
+		case <-time.After(channelSendTimeout):
+			g.Fail("timed out waiting for reconciliation")
+		}
+
+		g.Expect(s.RestartServicesCalledWith).To(BeEmpty())
+	})
+
 	t.Run("RestartsWhenArgValueDiffers", func(t *testing.T) {
 		g := NewWithT(t)
 		ctx, cancel := context.WithCancel(context.Background())
