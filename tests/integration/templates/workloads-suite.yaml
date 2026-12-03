@@ -1,0 +1,554 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: echo-backend
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: echo-backend
+  template:
+    metadata:
+      labels:
+        app: echo-backend
+    spec:
+      containers:
+        - name: httpd
+          image: ghcr.io/containerd/busybox:1.36@sha256:7b3ccabffc97de872a30dfd234fd972a66d247c8cfc69b0550f276481852627c
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              mkdir -p /www
+              printf "hello-from-ingress-backend\n" >/www/index.html
+              exec httpd -f -p 8080 -h /www
+          ports:
+            - containerPort: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: echo-backend
+  namespace: default
+spec:
+  selector:
+    app: echo-backend
+  ports:
+    - port: 8080
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: plain-nginx
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: plain-nginx
+  template:
+    metadata:
+      labels:
+        app: plain-nginx
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: nginx
+          image: ghcr.io/containerd/nginx:1.27.0@sha256:98f8ec75657d21b924fe4f69b6b9bff2f6550ea48838af479d8894a852000e40
+          ports:
+            - containerPort: 80
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: py314-mp
+  namespace: default
+spec:
+  restartPolicy: Never
+  containers:
+    - name: py
+      image: public.ecr.aws/docker/library/python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
+      command:
+        - /bin/sh
+        - -ec
+        - |
+          cat >/tmp/mp_test.py <<'PYEOF'
+          import multiprocessing as mp
+          import sys
+
+          def q_worker(q_in, q_out):
+              msg = q_in.get(timeout=15)
+              q_out.put(f"q_ack:{msg}")
+
+          def p_worker(conn):
+              msg = conn.recv()
+              conn.send(f"p_ack:{msg}")
+              conn.close()
+
+          if __name__ == "__main__":
+              assert sys.version_info[:2] == (3, 14), sys.version
+              method = mp.get_start_method()
+              print(f"START_METHOD={method}")
+              assert method == "forkserver", method
+
+              q_in, q_out = mp.Queue(), mp.Queue()
+              pq = mp.Process(target=q_worker, args=(q_in, q_out))
+              pq.start()
+              q_in.put("hello_queue")
+              assert q_out.get(timeout=15) == "q_ack:hello_queue"
+              pq.join(timeout=15)
+              assert pq.exitcode == 0, pq.exitcode
+              print("QUEUE_OK")
+
+              parent_conn, child_conn = mp.Pipe(duplex=True)
+              pp = mp.Process(target=p_worker, args=(child_conn,))
+              pp.start()
+              child_conn.close()
+              parent_conn.send("hello_pipe")
+              assert parent_conn.poll(15.0), "pipe poll timed out"
+              assert parent_conn.recv() == "p_ack:hello_pipe"
+              pp.join(timeout=15)
+              assert pp.exitcode == 0, pp.exitcode
+              print("PIPE_OK")
+              print("MP_ALL_OK")
+          PYEOF
+          exec python3 -u /tmp/mp_test.py
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: envoy-cfg
+  namespace: default
+data:
+  envoy-v1.yaml: |
+    admin:
+      address:
+        socket_address:
+          address: 127.0.0.1
+          port_value: 9901
+    static_resources:
+      listeners:
+        - name: listener_0
+          address:
+            socket_address:
+              address: 0.0.0.0
+              port_value: 10000
+          filter_chains:
+            - filters:
+                - name: envoy.filters.network.http_connection_manager
+                  typed_config:
+                    "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                    stat_prefix: ingress_http
+                    route_config:
+                      name: local_route
+                      virtual_hosts:
+                        - name: local_service
+                          domains: ["*"]
+                          routes:
+                            - match:
+                                prefix: "/"
+                              direct_response:
+                                status: 200
+                                body:
+                                  inline_string: "envoy-epoch-0\n"
+                    http_filters:
+                      - name: envoy.filters.http.router
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+  envoy-v2.yaml: |
+    admin:
+      address:
+        socket_address:
+          address: 127.0.0.1
+          port_value: 9901
+    static_resources:
+      listeners:
+        - name: listener_0
+          address:
+            socket_address:
+              address: 0.0.0.0
+              port_value: 10000
+          filter_chains:
+            - filters:
+                - name: envoy.filters.network.http_connection_manager
+                  typed_config:
+                    "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                    stat_prefix: ingress_http
+                    route_config:
+                      name: local_route
+                      virtual_hosts:
+                        - name: local_service
+                          domains: ["*"]
+                          routes:
+                            - match:
+                                prefix: "/"
+                              direct_response:
+                                status: 200
+                                body:
+                                  inline_string: "envoy-epoch-1\n"
+                    http_filters:
+                      - name: envoy.filters.http.router
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+  start-epoch1.sh: |
+    #!/bin/sh
+    nohup envoy -c /etc/envoy-cfg/envoy-v2.yaml --restart-epoch 1 --concurrency 1 --drain-time-s 2 --parent-shutdown-time-s 3 >/tmp/envoy1.log 2>&1 </dev/null &
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: envoy-hr
+  namespace: default
+spec:
+  restartPolicy: Never
+  containers:
+    - name: envoy
+      image: mirror.gcr.io/envoyproxy/envoy:v1.33.2@sha256:e2baf0b155d0f54881b54621fdd997e3ec81dc6454f299d4e590afe18256a176
+      command:
+        - /bin/sh
+        - -c
+        - envoy -c /etc/envoy-cfg/envoy-v1.yaml --restart-epoch 0 --concurrency 1 >/tmp/envoy0.log 2>&1 & exec sleep 3600
+      volumeMounts:
+        - name: cfg
+          mountPath: /etc/envoy-cfg
+          readOnly: true
+  volumes:
+    - name: cfg
+      configMap:
+        name: envoy-cfg
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: sqlite-flock
+  namespace: default
+spec:
+  restartPolicy: Never
+  containers:
+    - name: py
+      image: public.ecr.aws/docker/library/python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
+      command:
+        - python3
+        - -u
+        - -c
+        - |
+          import errno
+          import fcntl
+          import os
+          import sqlite3
+
+          for base in ("/var/lib/locktest", "/data"):
+              os.makedirs(base, exist_ok=True)
+              lock_path = os.path.join(base, "flock.lock")
+              with open(lock_path, "w+") as fh:
+                  fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                  pid = os.fork()
+                  if pid == 0:
+                      try:
+                          with open(lock_path, "w+") as fh2:
+                              fcntl.flock(fh2.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                          os._exit(2)
+                      except OSError as exc:
+                          os._exit(0 if exc.errno in (errno.EACCES, errno.EAGAIN) else 3)
+                  _, status = os.waitpid(pid, 0)
+                  assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status
+                  fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+              posix_path = os.path.join(base, "posix.lock")
+              with open(posix_path, "w+") as pfh:
+                  pfh.write("locked\n")
+                  pfh.flush()
+                  fcntl.lockf(pfh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                  fcntl.lockf(pfh.fileno(), fcntl.LOCK_UN)
+
+              db_path = os.path.join(base, "state.db")
+              conn = sqlite3.connect(db_path)
+              conn.execute("PRAGMA journal_mode=WAL;")
+              conn.execute("PRAGMA locking_mode=EXCLUSIVE;")
+              conn.execute("CREATE TABLE items (k TEXT PRIMARY KEY, v TEXT);")
+              conn.execute("INSERT INTO items VALUES ('mode', ?);", (base,))
+              conn.commit()
+              conn.close()
+
+              conn2 = sqlite3.connect(db_path)
+              row = conn2.execute("SELECT v FROM items WHERE k='mode';").fetchone()
+              conn2.close()
+              assert row == (base,), row
+
+          print("FILE_LOCKS_OK")
+      volumeMounts:
+        - name: data
+          mountPath: /data
+  volumes:
+    - name: data
+      emptyDir: {}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-cfg
+  namespace: default
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 1s
+    scrape_configs:
+      - job_name: prometheus
+        static_configs:
+          - targets: ["127.0.0.1:9090"]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: prometheus
+  namespace: default
+spec:
+  restartPolicy: Never
+  securityContext:
+    fsGroup: 65534
+  containers:
+    - name: prometheus
+      image: quay.io/prometheus/prometheus:v3.2.1@sha256:6927e0919a144aa7616fd0137d4816816d42f6b816de3af269ab065250859a62
+      args:
+        - --config.file=/etc/prometheus/prometheus.yml
+        - --storage.tsdb.path=/prometheus
+        - --web.listen-address=0.0.0.0:9090
+      ports:
+        - containerPort: 9090
+      volumeMounts:
+        - name: cfg
+          mountPath: /etc/prometheus
+          readOnly: true
+        - name: tsdb
+          mountPath: /prometheus
+  volumes:
+    - name: cfg
+      configMap:
+        name: prometheus-cfg
+    - name: tsdb
+      emptyDir: {}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: postgres
+  namespace: default
+  labels:
+    app: postgres
+spec:
+  containers:
+    - name: postgres
+      image: public.ecr.aws/docker/library/postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+      args:
+        - -c
+        - shared_buffers=32MB
+        - -c
+        - max_connections=20
+      env:
+        - name: POSTGRES_PASSWORD
+          value: testpass
+        - name: POSTGRES_DB
+          value: appdb
+        - name: PGDATA
+          value: /var/lib/postgresql/data/pgdata
+      ports:
+        - containerPort: 5432
+      readinessProbe:
+        exec:
+          command: ["pg_isready", "-h", "/var/run/postgresql", "-U", "postgres", "-d", "appdb"]
+        initialDelaySeconds: 2
+        periodSeconds: 3
+      volumeMounts:
+        - name: pgdata
+          mountPath: /var/lib/postgresql/data
+        - name: pgrun
+          mountPath: /var/run/postgresql
+  volumes:
+    - name: pgdata
+      emptyDir: {}
+    - name: pgrun
+      emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: default
+spec:
+  selector:
+    app: postgres
+  ports:
+    - port: 5432
+      targetPort: 5432
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: redis
+  namespace: default
+  labels:
+    app: redis
+spec:
+  containers:
+    - name: redis
+      image: public.ecr.aws/docker/library/redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+      args:
+        - --port
+        - "6379"
+        - --bind
+        - 0.0.0.0
+        - --unixsocket
+        - /data/redis.sock
+        - --unixsocketperm
+        - "700"
+        - --dir
+        - /data
+      ports:
+        - containerPort: 6379
+      readinessProbe:
+        exec:
+          command: ["redis-cli", "-s", "/data/redis.sock", "PING"]
+        initialDelaySeconds: 1
+        periodSeconds: 2
+      volumeMounts:
+        - name: data
+          mountPath: /data
+  volumes:
+    - name: data
+      emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  namespace: default
+spec:
+  selector:
+    app: redis
+  ports:
+    - port: 6379
+      targetPort: 6379
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: nonroot-nnp
+  namespace: default
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: app
+      image: ghcr.io/containerd/busybox:1.36@sha256:7b3ccabffc97de872a30dfd234fd972a66d247c8cfc69b0550f276481852627c
+      command:
+        - /bin/sh
+        - -c
+        - "trap 'exit 0' TERM; while true; do sleep 1; done"
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+            - ALL
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: workloads-pvc
+  namespace: default
+spec:
+  accessModes:
+    - ReadWriteOnce
+  volumeMode: Filesystem
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: storage-writer
+  namespace: default
+spec:
+  restartPolicy: Never
+  containers:
+    - name: writer
+      image: ghcr.io/containerd/busybox:1.36@sha256:7b3ccabffc97de872a30dfd234fd972a66d247c8cfc69b0550f276481852627c
+      command:
+        - /bin/sh
+        - -ec
+        - |
+          printf "pvc-persisted-ok\n" >/pvc/payload.txt
+          printf "hostpath-from-pod-ok\n" >/hostpath/from-pod.txt
+          sync
+      volumeMounts:
+        - name: pvc-vol
+          mountPath: /pvc
+        - name: hostpath-vol
+          mountPath: /hostpath
+  volumes:
+    - name: pvc-vol
+      persistentVolumeClaim:
+        claimName: workloads-pvc
+    - name: hostpath-vol
+      hostPath:
+        path: /var/snap/k8s/common/workloads-hostpath-test
+        type: DirectoryOrCreate
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: perf-event-check
+  namespace: default
+spec:
+  restartPolicy: Never
+  containers:
+    - name: perf
+      image: public.ecr.aws/docker/library/python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
+      securityContext:
+        privileged: true
+      command:
+        - python3
+        - -u
+        - -c
+        - |
+          import ctypes
+          import os
+          import platform
+          import struct
+
+          syscalls = {
+              "x86_64": 298,
+              "aarch64": 241,
+              "ppc64le": 319,
+              "s390x": 331,
+              "riscv64": 241,
+          }
+          nr = syscalls[platform.machine()]
+          libc = ctypes.CDLL(None, use_errno=True)
+          libc.syscall.restype = ctypes.c_long
+          attr = ctypes.create_string_buffer(128)
+          # PERF_TYPE_SOFTWARE=1, size=128, config=PERF_COUNT_SW_CPU_CLOCK=0
+          struct.pack_into("=IIQ", attr, 0, 1, 128, 0)
+          fd = libc.syscall(
+              ctypes.c_long(nr),
+              ctypes.byref(attr),
+              ctypes.c_int(0),
+              ctypes.c_int(-1),
+              ctypes.c_int(-1),
+              ctypes.c_ulong(0),
+          )
+          if fd < 0:
+              err = ctypes.get_errno()
+              raise OSError(err, os.strerror(err))
+          total = sum(i * i for i in range(50000))
+          val = struct.unpack("=Q", os.read(fd, 8))[0]
+          os.close(fd)
+          assert val > 0 and total > 0, val
+          print(f"PERF_EVENT_OPEN_OK count={val}")

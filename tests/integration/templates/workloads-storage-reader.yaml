@@ -1,0 +1,32 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: storage-reader
+  namespace: default
+  labels:
+    app: storage-reader
+spec:
+  restartPolicy: Never
+  containers:
+    - name: reader
+      image: ghcr.io/containerd/busybox:1.36@sha256:7b3ccabffc97de872a30dfd234fd972a66d247c8cfc69b0550f276481852627c
+      command:
+        - /bin/sh
+        - -ec
+        - |
+          printf "PVC=%s\n" "$(cat /pvc/payload.txt)"
+          printf "HOSTPATH_POD=%s\n" "$(cat /hostpath/from-pod.txt)"
+          printf "HOSTPATH_NODE=%s\n" "$(cat /hostpath/from-node.txt)"
+      volumeMounts:
+        - name: pvc-vol
+          mountPath: /pvc
+        - name: hostpath-vol
+          mountPath: /hostpath
+  volumes:
+    - name: pvc-vol
+      persistentVolumeClaim:
+        claimName: workloads-pvc
+    - name: hostpath-vol
+      hostPath:
+        path: /var/snap/k8s/common/workloads-hostpath-test
+        type: DirectoryOrCreate
