@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"slices"
 	"time"
 
 	apiv1_annotations "github.com/canonical/k8s-snap-api/api/v1/annotations"
@@ -611,18 +610,8 @@ func initiateRollingUpgrade(ctx context.Context, snap snap.Snap, s state.State, 
 	}
 
 	versionData := version.Info{Revision: rev, KubernetesVersion: thisNodeVersion}
-	newUpgrade := upgradesv1alpha.NewUpgrade(upgradepkg.GetName(versionData))
-	if err := k8sClient.Create(ctx, newUpgrade); err != nil {
-		return fmt.Errorf("failed to create upgrade: %w", err)
-	}
-
-	status := upgradesv1alpha.UpgradeStatus{
-		UpgradedNodes: []string{s.Name()},
-		Phase:         upgradesv1alpha.UpgradePhaseNodeUpgrade,
-		Strategy:      strategy,
-	}
-	if err := k8sClient.PatchUpgradeStatus(ctx, newUpgrade, status); err != nil {
-		return fmt.Errorf("failed to patch upgrade status: %w", err)
+	if err := k8sClient.MarkNodeUpgraded(ctx, upgradepkg.GetName(versionData), s.Name(), strategy); err != nil {
+		return fmt.Errorf("failed to mark node as upgraded: %w", err)
 	}
 
 	return nil
@@ -651,11 +640,10 @@ func handleUpgradeInProgress(ctx context.Context, s state.State, k8sClient *kube
 	}
 
 	log.Info("Marking node as upgraded", "node", nodeName)
-	status := upgrade.Status
-	if !slices.Contains(status.UpgradedNodes, nodeName) {
-		status.UpgradedNodes = append(status.UpgradedNodes, nodeName)
+	if err := k8sClient.MarkNodeUpgraded(ctx, upgrade.Name, nodeName, upgrade.Status.Strategy); err != nil {
+		return fmt.Errorf("failed to mark node as upgraded: %w", err)
 	}
-	return k8sClient.PatchUpgradeStatus(ctx, upgrade, status)
+	return nil
 }
 
 // lowestHighestK8sVersions returns the lowest and highest Kubernetes versions from the given map.
