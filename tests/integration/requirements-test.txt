@@ -2,7 +2,7 @@ pytest==9.2.0
 pytest_tagging==1.6.0
 PyYAML==6.0.3
 tenacity==9.2.1
-cryptography==51.0.0
+cryptography==51.0.1
 hvac==2.4.0
 python-subunit>=1.2
 os-testr
