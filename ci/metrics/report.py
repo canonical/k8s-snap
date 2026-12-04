@@ -318,13 +318,15 @@ def _open_issues_section(
     rows: Optional[Sequence[Dict[str, Any]]],
     heading: str = "## Open CI-filed issues",
     issue_url: Optional[str] = None,
+    trend_url: Optional[str] = None,
 ) -> List[str]:
     """Render the open-issue-bridge backlog, oldest first, with age in days.
 
     Surfaces anything the bridge has filed and not yet closed, so nothing sits
     untriaged indefinitely (delivery plan, Movement 3, "Closing the loop").
     ``issue_url`` is a format string with ``{number}``, for renderers that do
-    not link ``#123`` themselves.
+    not link ``#123`` themselves; ``trend_url``, also with ``{number}``, adds a
+    link to the issue's page on the CI failures website.
     """
 
     lines = [heading, ""]
@@ -340,6 +342,8 @@ def _open_issues_section(
             if issue_url
             else f"#{number}"
         )
+        if trend_url:
+            link += f" ([trend]({trend_url.format(number=number)}))"
         what = describe.describe(
             row.get("tests") or [], row.get("exemplar_excerpt") or ""
         )

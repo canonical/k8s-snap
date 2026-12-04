@@ -364,3 +364,9 @@ h3 {
   position: absolute;
   top: 0;
 }
+
+.verdict {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 0 0 12px;
+}

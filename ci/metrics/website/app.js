@@ -119,7 +119,11 @@ function testLink(nodeid) {
 
 function issueLink(number, state) {
   const label = `#${number}` + (state && state !== "open" ? ` (${state})` : "");
-  return ext(`https://github.com/${S.repo}/issues/${Number(number)}`, label);
+  return h("a", { href: `#/issue/${Number(number)}` }, label);
+}
+
+function githubIssue(number, text) {
+  return ext(`https://github.com/${S.repo}/issues/${Number(number)}`, text || `#${number} on GitHub`);
 }
 
 function issueLinks(csv) {
@@ -188,6 +192,17 @@ function vegaConfig() {
   };
 }
 
+// Data is at most daily, so a temporal x axis never ticks more than once a
+// day; otherwise a short span labels the same date several times.
+function dailyTicks(spec) {
+  for (const part of [spec, ...(spec.layer || [])]) {
+    const x = part.encoding && part.encoding.x;
+    if (x && x.type === "temporal" && x.title !== undefined) {
+      x.axis = { tickMinStep: 86400000, ...(x.axis || {}) };
+    }
+  }
+}
+
 function kindScale() {
   const kinds = Object.keys(KINDS);
   return { domain: kinds.map((k) => KINDS[k][0]), range: kinds.map((k) => KINDS[k][1]) };
@@ -203,6 +218,7 @@ function chartCard(title, hint, sql, params, spec, options = {}) {
     target.append(h("p", { class: "muted" }, "No data yet."));
     return node;
   }
+  dailyTicks(spec);
   const full = {
     $schema: "https://vega.github.io/schema/vega-lite/v6.json",
     width: "container",
@@ -1165,13 +1181,132 @@ ORDER BY jobs DESC`,
   );
 }
 
+// One issue the pipeline filed: is it still failing since it was filed?
+function issue(number) {
+  const p = { $n: Number(number) };
+  const i = one(
+    `SELECT i.*, hl.headline, s.exemplar_excerpt
+     FROM v_issues i
+     LEFT JOIN signatures s USING (signature_id)
+     LEFT JOIN signature_headlines hl USING (signature_id)
+     WHERE i.issue_number = $n`,
+    p,
+  );
+  if (!i.issue_number) {
+    app.append(h("h1", {}, `#${Number(number)}`), h("p", {}, "This issue was not filed by the CI metrics pipeline. ", githubIssue(number, "Open it on GitHub")));
+    return;
+  }
+  // An issue tracks one signature, on one substrate unless filed for all ('*').
+  const params = { $sig: i.signature_id, $sub: i.substrate, $opened: i.opened_at, $closed: i.closed_at };
+  const cond = "signature_id = $sig AND ($sub = '*' OR substrate = $sub)";
+  const where = `WHERE ${cond}`;
+  const k = one(
+    `SELECT
+       (SELECT COUNT(*) FROM v_failures ${where} AND completed_at <= $opened) AS before,
+       (SELECT COUNT(*) FROM v_failures ${where} AND completed_at > $opened) AS since,
+       (SELECT COUNT(DISTINCT run_id) FROM v_failures ${where} AND completed_at > $opened) AS runs_failed_since,
+       (SELECT COUNT(DISTINCT run_id) FROM v_runs WHERE completed_at > $opened) AS runs_since,
+       (SELECT MAX(day) FROM v_failures ${where}) AS last_seen,
+       (SELECT MIN(day) FROM v_failures ${where}) AS first_seen,
+       (SELECT COUNT(*) FROM v_failures ${where} AND $closed IS NOT NULL AND completed_at > $closed) AS after_close,
+       CAST(julianday($opened) - julianday((SELECT MAX(completed_at) FROM v_failures ${where})) AS INTEGER) AS quiet_before,
+       CAST(julianday(COALESCE($closed, 'now')) - julianday($opened) AS INTEGER) AS days_open`,
+    params,
+  );
+  const verdict =
+    k.since > 0
+      ? h("p", { class: "verdict up" }, `Still failing: ${fmt(k.since)} failed jobs in ${k.runs_failed_since} of the ${k.runs_since} runs since it was filed, most recently on ${day(k.last_seen)}.`)
+      : k.runs_since >= 3
+        ? h("p", { class: "verdict down" }, `Not seen since it was filed, across ${k.runs_since} runs.`)
+        : h("p", { class: "verdict muted" }, `Not seen since it was filed, but only ${k.runs_since} run${k.runs_since === 1 ? " has" : "s have"} finished since, so it is too early to tell.`);
+  const marks = [{ day: day(i.opened_at), label: "filed" }];
+  if (i.closed_at) marks.push({ day: day(i.closed_at), label: `closed (${i.closed_reason || "?"})` });
+  app.append(
+    h("h1", {}, `#${i.issue_number} `, causeName(i.rule_id), " ", kindBadge(i.failure_class)),
+    h(
+      "p",
+      { class: "lede" },
+      i.headline || "",
+      h("br"),
+      githubIssue(i.issue_number, "Open on GitHub"),
+      " · cause ",
+      causeLink(i.rule_id),
+      " · signature ",
+      sigLink(i.signature_id),
+      i.substrate !== "*" ? ` · on ${i.substrate} only` : "",
+    ),
+    verdict,
+    k.after_close > 0 ? h("p", { class: "verdict up" }, `It came back after it was closed: ${fmt(k.after_close)} failed jobs since ${day(i.closed_at)}.`) : "",
+    // A backfill can file an issue for a failure that had already stopped.
+    k.since === 0 && k.quiet_before >= 14
+      ? h("p", { class: "verdict muted" }, `Its last failure was ${k.quiet_before} days before it was filed, so it may have been fixed already.`)
+      : "",
+    kpis([
+      ["state", i.issue_state + (i.closed_reason ? ` (${i.closed_reason})` : "")],
+      ["filed", day(i.opened_at)],
+      [i.closed_at ? "days it was open" : "days open", fmt(k.days_open)],
+      ["failures before it was filed", fmt(k.before)],
+      ["failures since it was filed", fmt(k.since)],
+      ["last failure", day(k.last_seen)],
+      ["times reopened", fmt(i.reopened_count)],
+    ]),
+    chartCard(
+      "Failed jobs per day",
+      "the dashed lines mark when the issue was filed and closed",
+      `SELECT day, COALESCE(arch, '(none)') AS arch, COUNT(*) AS jobs
+       FROM v_failures ${where} GROUP BY day, arch ORDER BY day`,
+      params,
+      {
+        layer: [
+          {
+            mark: { type: "bar", tooltip: true },
+            encoding: {
+              x: { field: "day", type: "temporal", title: null },
+              y: { field: "jobs", type: "quantitative", aggregate: "sum", title: "failed jobs" },
+              color: { field: "arch", type: "nominal", title: "Architecture" },
+            },
+          },
+          {
+            data: { values: marks },
+            mark: { type: "rule", strokeDash: [4, 3], color: "#8b949e", strokeWidth: 1.5 },
+            encoding: { x: { field: "day", type: "temporal" } },
+          },
+          {
+            data: { values: marks },
+            mark: { type: "text", align: "left", baseline: "top", dx: 4, color: "#8b949e" },
+            encoding: { x: { field: "day", type: "temporal" }, y: { value: 2 }, text: { field: "label" } },
+          },
+        ],
+      },
+    ),
+    card("The error", `first seen ${day(k.first_seen)}`, h("pre", {}, i.exemplar_excerpt || "")),
+    ...whereItFails(cond, params),
+    tableCard(
+      "Tests",
+      "",
+      `SELECT test, COUNT(*) AS jobs, MIN(day) AS first_seen, MAX(day) AS last_seen
+       FROM v_failures ${where} GROUP BY test ORDER BY jobs DESC`,
+      params,
+      [COL.test, COL.jobs, COL.first, COL.last],
+    ),
+    recentJobs(where, params, { showCause: false }),
+  );
+}
+
 function issues() {
   const rows = q(`
-SELECT issue_number, issue_state, rule_id, failure_class, signature_id, substrate,
-       last_reported_occurrences AS jobs, opened_at, closed_at, closed_reason, reopened_count,
-       CAST(julianday(COALESCE(closed_at, 'now')) - julianday(opened_at) AS INTEGER) AS days_open
-FROM v_issues
-ORDER BY issue_number DESC`);
+SELECT i.issue_number, i.issue_state, i.rule_id, i.failure_class, i.signature_id, i.substrate,
+       i.opened_at, i.closed_at, i.closed_reason, i.reopened_count,
+       CAST(julianday(COALESCE(i.closed_at, 'now')) - julianday(i.opened_at) AS INTEGER) AS days_open,
+       (SELECT COUNT(*) FROM v_failures f
+        WHERE f.signature_id = i.signature_id AND (i.substrate = '*' OR f.substrate = i.substrate)) AS jobs,
+       (SELECT COUNT(*) FROM v_failures f
+        WHERE f.signature_id = i.signature_id AND (i.substrate = '*' OR f.substrate = i.substrate)
+          AND f.completed_at > i.opened_at) AS since_filed,
+       (SELECT MAX(f.day) FROM v_failures f
+        WHERE f.signature_id = i.signature_id AND (i.substrate = '*' OR f.substrate = i.substrate)) AS last_seen
+FROM v_issues i
+ORDER BY i.issue_number DESC`);
   const open = rows.filter((r) => r.issue_state === "open");
   const ages = open.map((r) => r.days_open).sort((a, b) => a - b);
   app.append(
@@ -1180,7 +1315,8 @@ ORDER BY issue_number DESC`);
       "p",
       { class: "lede" },
       "The pipeline files one issue per recurring product or test bug, comments when it keeps failing, closes it " +
-        "when it has been quiet for two weeks, and reopens it if it comes back.",
+        "when it has been quiet for two weeks, and reopens it if it comes back. Open an issue to see whether it " +
+        "is still failing since it was filed.",
     ),
     kpis([
       ["open", fmt(open.length)],
@@ -1227,6 +1363,8 @@ WHERE day IS NOT NULL`,
               COL.signature,
               { label: "Substrate", key: "substrate" },
               COL.jobs,
+              { label: "Since filed", key: "since_filed", num: true, render: (r) => h("span", { class: r.since_filed ? "up" : "down" }, fmt(r.since_filed)) },
+              COL.last,
               { label: "Opened", key: "opened_at", render: (r) => day(r.opened_at) },
               { label: "Closed", key: "closed_at", render: (r) => (r.closed_at ? `${day(r.closed_at)} (${r.closed_reason || "?"})` : "–") },
               { label: "Days open", key: "days_open", num: true },
@@ -1380,6 +1518,7 @@ const ROUTES = [
   [/^\/heatmap$/, heatmap, "#/heatmap"],
   [/^\/classifier$/, classifier, "#/classifier"],
   [/^\/issues$/, issues, "#/issues"],
+  [/^\/issue\/(\d+)$/, issue, "#/issues"],
   [/^\/sql$/, sqlPage, "#/sql"],
 ];
 

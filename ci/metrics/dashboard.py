@@ -198,6 +198,7 @@ def render_dashboard_markdown(
         open_issue_rows,
         heading=f"## Open CI issues ({len(open_issue_rows)})",
         issue_url=f"https://github.com/{repo}/issues/{{number}}",
+        trend_url=site_link(site_url, "issue/{number}") if site_url else None,
     )
     lines.append("")
     if pending:

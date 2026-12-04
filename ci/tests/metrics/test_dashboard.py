@@ -128,12 +128,14 @@ class DashboardRenderTest(unittest.TestCase):
         self.assertIn(f"[heatmap]({site}#/heatmap)", page)
         self.assertIn(f"]({site}#/cause/product-node-never-ready)", page)
         self.assertIn(f"]({site}#/cause/_none)", page)
+        self.assertIn(f"/issues/42) ([trend]({site}#/issue/42))", page)
         self.assertIn(datasette_url(site), page)
 
     def test_page_leaves_site_links_out_until_the_site_exists(self) -> None:
         page = _render(_store())
 
         self.assertNotIn("CI failures website", page)
+        self.assertNotIn("[trend]", page)
         self.assertNotIn("datasette", page.lower())
         self.assertIn("| node never ready (`product-node-never-ready`) |", page)
 
