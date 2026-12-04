@@ -91,9 +91,12 @@
 # Deleted files
 "snap/explanation/package-management" "snap/explanation/index"
 
-# Move to one tutorial
+# Move to one tutorial in 1.37
 "snap/tutorial/index" "snap/tutorial/getting-started"
 "snap/tutorial/kubectl" "snap/tutorial/getting-started"
 "snap/tutorial/add-remove-nodes" "snap/tutorial/getting-started"
 "capi/tutorial/getting-started" "capi/howto/provision"
 "capi/tutorial/index" "capi/howto/index"
+"charm/tutorial/getting-started" "charm/howto/install/charm"
+"charm/tutorial/basic-operations" "charm/howto/access-cluster"
+"charm/tutorial/index" "charm/howto/index"
