@@ -8,6 +8,7 @@
 | `b23345bfac804d7b` | 24 | 5 | test.bug/harness_bug | test-missing-subunit | active | 2026-11-23T00:02:45Z | 2026-11-26T00:02:44Z | :24 |
 | `67e65089337e0c18` | 22 | 2 | test.bug/harness_bug | test-registry-fixture | active | 2026-11-25T00:02:45Z | 2026-12-01T00:03:32Z | lxd:22 |
 | `ce41aa9f5a1fbfa9` | 14 | 2 | test.bug/harness_bug | test-registry-fixture | active | 2026-10-15T00:04:42Z | 2026-12-01T00:03:32Z | lxd:14 |
+| `52128313cf55b073` | 12 | 5 | unknown | _unowned_ | active | 2026-11-23T00:02:45Z | 2026-12-04T00:03:34Z | lxd:12 |
 | `bb40ddc3376ea7c1` | 12 | 1 | product.bug/node_not_ready | product-node-never-ready | active | 2026-11-25T00:02:45Z | 2026-11-25T00:02:45Z | lxd:12 |
 | `eb8fa9ef8c5c6a46` | 12 | 3 | unknown | _unowned_ | active | 2026-11-24T13:26:37Z | 2026-11-26T00:02:44Z | lxd:12 |
 | `7296136bc38d37ff` | 11 | 6 | product.bug/service_restart | product-service-restarts | active | 2026-10-13T00:05:23Z | 2026-10-20T00:04:20Z | lxd:11 |
@@ -33,7 +34,6 @@
 | `4bc5285287e6aeae` | 6 | 1 | product.bug/wait_for_timeout | product-wait-for-timeout | active | 2026-11-25T00:02:45Z | 2026-11-25T00:02:45Z | lxd:6 |
 | `4db1fda263e61c48` | 6 | 1 | product.bug/node_not_ready | product-node-never-ready | active | 2026-11-25T00:02:45Z | 2026-11-25T00:02:45Z | lxd:6 |
 | `4de0d2421d8a2163` | 6 | 1 | product.bug/join_failure | product-join-failure | active | 2026-11-25T00:02:45Z | 2026-11-25T00:02:45Z | lxd:6 |
-| `52128313cf55b073` | 6 | 4 | unknown | _unowned_ | active | 2026-11-23T00:02:45Z | 2026-12-02T00:03:19Z | lxd:6 |
 | `53e161f93a3b80b6` | 6 | 1 | external.dependency/docs_links | external-docs-linkcheck | active | 2026-10-15T10:59:57Z | 2026-10-15T10:59:57Z | :6 |
 | `57a5fae672fe669b` | 6 | 1 | product.bug/node_not_ready | product-node-never-ready | active | 2026-11-25T00:02:45Z | 2026-11-25T00:02:45Z | lxd:6 |
 | `62abb93c0ae8d7f7` | 6 | 1 | product.bug/join_failure | product-join-failure | active | 2026-11-25T00:02:45Z | 2026-11-25T00:02:45Z | lxd:6 |
@@ -85,10 +85,12 @@
 | `40a71c1cc7cfb11b` | 2 | 1 | external.dependency/snap_store | external-snap-store | active | 2026-10-13T00:05:23Z | 2026-10-13T00:05:23Z | lxd:2 |
 | `753ae9e6b747fa57` | 2 | 1 | external.dependency/artifact_service | external-artifact-service | active | 2026-10-18T00:04:44Z | 2026-10-18T00:04:44Z | lxd:2 |
 | `a98b9f80e69b79d2` | 2 | 1 | unknown | _unowned_ | active | 2026-11-26T00:02:44Z | 2026-11-26T00:02:44Z | lxd:2 |
+| `b97c55de39ca00af` | 2 | 1 | external.dependency/pypi | external-pypi | active | 2026-12-04T00:03:34Z | 2026-12-04T00:03:34Z | lxd:2 |
 | `baa0ed1c73cbdc79` | 2 | 2 | external.dependency/snap_store | external-snap-store | active | 2026-10-13T00:05:23Z | 2026-10-15T11:00:17Z | lxd:2 |
 | `f286da8fcade174d` | 2 | 2 | external.dependency/github | external-github-git | active | 2026-11-26T00:02:44Z | 2026-12-03T00:04:02Z | lxd:2 |
 | `0114fa81ec8ad9ae` | 1 | 1 | external.dependency/artifact_service | external-artifact-service-unable | active | 2026-12-03T00:04:02Z | 2026-12-03T00:04:02Z | lxd:1 |
 | `080cc59d6f79599f` | 1 | 1 | unknown | _unowned_ | active | 2026-10-19T00:05:04Z | 2026-10-19T00:05:04Z | lxd:1 |
+| `22b857ca5e65002d` | 1 | 1 | product.bug/service_restart | product-service-restarts | active | 2026-12-04T00:03:34Z | 2026-12-04T00:03:34Z | lxd:1 |
 | `238e8243f76ddc60` | 1 | 1 | external.dependency/snap_store | external-snap-store | active | 2026-10-13T00:05:23Z | 2026-10-13T00:05:23Z | lxd:1 |
 | `30310dd88ce5a86b` | 1 | 1 | unknown | _unowned_ | active | 2026-11-26T00:02:44Z | 2026-11-26T00:02:44Z | lxd:1 |
 | `338a064e4326070e` | 1 | 1 | product.bug/service_restart | product-service-restarts | active | 2026-10-19T00:05:04Z | 2026-10-19T00:05:04Z | lxd:1 |

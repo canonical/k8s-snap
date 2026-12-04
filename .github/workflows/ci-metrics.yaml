@@ -74,6 +74,11 @@ on:
 
 permissions: {}
 
+env:
+  # The GitHub Project board for CI issues, linked from the dashboard. Set it
+  # as a repository variable; while it is unset the link is left out.
+  METRICS_BOARD_URL: ${{ vars.CI_METRICS_BOARD_URL }}
+
 jobs:
   open-issues:
     name: Reconcile CI metrics and open issues
@@ -209,6 +214,18 @@ jobs:
             --post \
             --json
 
+      - name: Render CI health dashboard
+        # Committed with the reports below and shown on this run's summary
+        # page; the digest job mirrors it into the pinned issue once a day.
+        run: |
+          set -euo pipefail
+          python ci/k8s-ci.py metrics dashboard --repo "${GITHUB_REPOSITORY}" \
+            --min-occurrences "${METRICS_MIN_OCCURRENCES}" \
+            --min-runs "${METRICS_MIN_RUNS}" \
+            --board-url "${METRICS_BOARD_URL}" \
+            --out ci/metrics-data/reports/dashboard.md \
+            >> "${GITHUB_STEP_SUMMARY}"
+
       - name: Compare-and-swap push metrics state
         env:
           PUSH_TOKEN: ${{ github.token }}
@@ -263,6 +280,11 @@ jobs:
     concurrency:
       group: ci-metrics-digest
       cancel-in-progress: false
+    env:
+      # Same issue thresholds as the open-issues job, so the "not yet filed"
+      # lists in the digest and dashboard are exactly the bridge's queue.
+      METRICS_MIN_OCCURRENCES: ${{ github.event.inputs.min_occurrences || '2' }}
+      METRICS_MIN_RUNS: ${{ github.event.inputs.min_runs || '1' }}
     steps:
       - name: Check out trusted code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -283,13 +305,30 @@ jobs:
       - name: Rebuild metrics database from durable dump
         run: python ci/k8s-ci.py metrics rebuild
 
+      - name: Update pinned CI health dashboard issue
+        id: dashboard
+        # Best-effort: a missing token or a refused edit must not cost the
+        # team the day's digest, which then just omits the dashboard link.
+        continue-on-error: true
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BOT_TOKEN}" ]; then
+            echo "BOT_TOKEN is not set; skipping the dashboard issue" >&2
+            exit 0
+          fi
+          url="$(python ci/k8s-ci.py metrics dashboard --repo "${GITHUB_REPOSITORY}" \
+            --min-occurrences "${METRICS_MIN_OCCURRENCES}" \
+            --min-runs "${METRICS_MIN_RUNS}" \
+            --board-url "${METRICS_BOARD_URL}" \
+            --post)"
+          echo "url=${url}" >> "${GITHUB_OUTPUT}"
+
       - name: Post digest to Mattermost
         env:
           MATTERMOST_WEBHOOK_URL: ${{ secrets.MATTERMOST_BOT_WEBHOOK_URL }}
-          # Same issue thresholds as the open-issues job, so the digest's
-          # "not yet filed" list is exactly the bridge's queue.
-          METRICS_MIN_OCCURRENCES: ${{ github.event.inputs.min_occurrences || '2' }}
-          METRICS_MIN_RUNS: ${{ github.event.inputs.min_runs || '1' }}
+          DASHBOARD_URL: ${{ steps.dashboard.outputs.url }}
         run: |
           set -euo pipefail
           if [ -z "${MATTERMOST_WEBHOOK_URL}" ]; then
@@ -299,6 +338,7 @@ jobs:
           python ci/k8s-ci.py metrics digest --repo "${GITHUB_REPOSITORY}" \
             --min-occurrences "${METRICS_MIN_OCCURRENCES}" \
             --min-runs "${METRICS_MIN_RUNS}" \
+            --dashboard-url "${DASHBOARD_URL}" \
             --webhook "${MATTERMOST_WEBHOOK_URL}"
 
       - name: Report rule precision

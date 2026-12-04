@@ -96,6 +96,7 @@ def render_digest_markdown(
     open_issue_rows: Optional[Sequence[Dict[str, Any]]] = None,
     repo: Optional[str] = None,
     pending: Optional[Sequence[Any]] = None,
+    dashboard_url: Optional[str] = None,
 ) -> str:
     """Render the Mattermost digest: a few plain sentences and the open issues.
 
@@ -125,9 +126,14 @@ def render_digest_markdown(
     if pending:
         lines.append("")
         lines.extend(_pending_section(pending))
+    links = []
+    if dashboard_url:
+        links.append(f"[Dashboard with charts]({dashboard_url})")
     if report_url:
+        links.append(f"[Full report and signature catalogue]({report_url})")
+    if links:
         lines.append("")
-        lines.append(f"[Full report and signature catalogue]({report_url})")
+        lines.append(" · ".join(links))
     return "\n".join(lines) + "\n"
 
 
