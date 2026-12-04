@@ -1,0 +1,54 @@
+schema: 2
+document:
+  kind: sequence
+  title: Single machine in-place upgrade flow
+  root:
+    id: page
+    children: []
+  sequence:
+    participants:
+      - id: admin
+        kind: actor
+        label: Admin
+      - id: machine
+        label:
+          - Machine
+          - object
+      - id: controller
+        label:
+          - Single machine
+          - upgrade controller
+      - id: node
+        label:
+          - Actual
+          - machine
+    messages:
+      - id: annotate_upgrade_to
+        from: admin
+        to: machine
+        label:
+          - "1. Annotates"
+          - "upgrade-to: <release>"
+      - id: annotate_in_progress
+        from: controller
+        to: machine
+        label:
+          - "2. Annotates"
+          - "status: in-progress"
+      - id: upgrade
+        from: controller
+        to: node
+        label: 3. Performs upgrade
+      - id: upgraded
+        from: node
+        to: controller
+        label: 4. Upgraded successfully
+      - id: annotate_done
+        from: controller
+        to: machine
+        label:
+          - "5. Annotates status: done,"
+          - "release: <release>"
+layout:
+  engine: sequence
+  engines: {}
