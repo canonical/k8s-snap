@@ -7,7 +7,6 @@ import sqlite3
 import sys
 import unittest
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any, Dict, List, Optional, Sequence
 from unittest import mock
 from urllib.parse import unquote
@@ -18,14 +17,13 @@ from metrics.dashboard import (  # noqa: E402
     DASHBOARD_LABEL,
     DASHBOARD_MARKER,
     daily_trend,
-    explore_url,
+    datasette_url,
     publish_dashboard,
     render_dashboard_markdown,
 )
 from metrics.issues import GitHubIssueClient  # noqa: E402
 from metrics.report import render_digest_markdown  # noqa: E402
 from metrics.rollup import derive_rollups, open_issue_backlog  # noqa: E402
-from metrics.store import dump_explore_sql  # noqa: E402
 from tests.metrics.test_rollup_report import (  # noqa: E402
     _db,
     _insert_failed_job,
@@ -118,13 +116,28 @@ class DashboardRenderTest(unittest.TestCase):
         self.assertIn("| _no rule yet_ | Unclassified | 1 | 1 |", page)
         self.assertLess(page.index("node never ready"), page.index("_no rule yet_"))
 
-    def test_page_links_the_report_board_and_datasette(self) -> None:
-        page = _render(_store(), board_url="https://github.com/orgs/x/projects/1")
+    def test_page_links_the_report_board_and_site(self) -> None:
+        site = "https://canonical.github.io/k8s-snap/"
+        page = _render(
+            _store(), board_url="https://github.com/orgs/x/projects/1", site_url=site
+        )
 
         self.assertIn("[Issue board](https://github.com/orgs/x/projects/1)", page)
         self.assertIn(f"https://github.com/{REPO}/blob/ci-metrics/", page)
-        self.assertIn("https://lite.datasette.io/?sql=", page)
-        self.assertIn("[unclassified failures](", page)
+        self.assertIn(f"**[CI failures website]({site})**", page)
+        self.assertIn(f"[heatmap]({site}#/heatmap)", page)
+        self.assertIn(f"]({site}#/cause/product-node-never-ready)", page)
+        self.assertIn(f"]({site}#/cause/_none)", page)
+        self.assertIn(f"/issues/42) ([trend]({site}#/issue/42))", page)
+        self.assertIn(datasette_url(site), page)
+
+    def test_page_leaves_site_links_out_until_the_site_exists(self) -> None:
+        page = _render(_store())
+
+        self.assertNotIn("CI failures website", page)
+        self.assertNotIn("[trend]", page)
+        self.assertNotIn("datasette", page.lower())
+        self.assertIn("| node never ready (`product-node-never-ready`) |", page)
 
     def test_page_is_a_pure_function_of_the_store(self) -> None:
         conn = _store()
@@ -135,16 +148,13 @@ class DashboardRenderTest(unittest.TestCase):
 
         self.assertIn("No CI metrics have been ingested yet", page)
 
-    def test_explore_url_points_at_the_published_dump_and_query(self) -> None:
-        url = explore_url(REPO, query="SELECT  1\nFROM jobs")
+    def test_datasette_url_loads_the_sites_database(self) -> None:
+        url = datasette_url("https://canonical.github.io/k8s-snap")
 
-        source, _, fragment = url.partition("#")
         self.assertEqual(
-            unquote(source.split("?sql=", 1)[1]),
-            f"https://raw.githubusercontent.com/{REPO}/ci-metrics/"
-            "ci/metrics-data/reports/explore.sql",
+            unquote(url.split("?url=", 1)[1]),
+            "https://canonical.github.io/k8s-snap/explore.db",
         )
-        self.assertEqual(unquote(fragment), "/data?sql=SELECT 1 FROM jobs")
 
     def test_digest_links_the_dashboard(self) -> None:
         conn = _store()
@@ -159,20 +169,6 @@ class DashboardRenderTest(unittest.TestCase):
             "[Full report and signature catalogue](https://example.invalid/report)",
             digest,
         )
-
-
-class ExploreDumpTest(unittest.TestCase):
-    def test_explore_sql_rebuilds_tables_views_and_data(self) -> None:
-        with TemporaryDirectory() as tmp:
-            path = Path(tmp) / "explore.sql"
-            dump_explore_sql(_store(), path)
-            copy = sqlite3.connect(":memory:")
-            copy.executescript(path.read_text(encoding="utf-8"))
-
-        rows = copy.execute(
-            "SELECT failure_class, COUNT(*) FROM v_job_class GROUP BY 1 ORDER BY 1"
-        ).fetchall()
-        self.assertEqual(rows, [("product.bug", 3), ("unknown", 1)])
 
 
 class FakeDashboardClient:

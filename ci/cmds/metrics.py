@@ -49,10 +49,10 @@ from metrics.rules import DEFAULT_RULES_PATH, classify_signatures, load_rules
 from metrics.scrub import find_secrets
 from metrics.store import (
     dump_database,
-    dump_explore_sql,
     open_database,
     rebuild_database,
 )
+from metrics.website import build_site
 
 REPO_ROOT = Path(__file__).parent.parent.parent
 DEFAULT_DB = REPO_ROOT / "ci/metrics-data/metrics.db"
@@ -319,6 +319,11 @@ def add_metrics_cmds(parser: argparse.ArgumentParser) -> None:
     dashboard.add_argument(
         "--board-url", default=None, help="GitHub Project board for CI issues."
     )
+    dashboard.add_argument(
+        "--site-url",
+        default=None,
+        help="The published CI failures website (metrics site) to link to.",
+    )
     dashboard.add_argument("--out", type=Path, help="Also write the page to this file.")
     dashboard.add_argument(
         "--post",
@@ -330,6 +335,33 @@ def add_metrics_cmds(parser: argparse.ArgumentParser) -> None:
         "--token", help="GitHub token for --post; prefer BOT_TOKEN in CI."
     )
     dashboard.set_defaults(func=cmd_dashboard)
+
+    site = metrics_sub.add_parser(
+        "site",
+        help="Build the CI failures website (static pages plus explore.db).",
+    )
+    site.add_argument(
+        "--db",
+        default=DEFAULT_DB,
+        type=Path,
+        help=f"SQLite database path (default: {DEFAULT_DB})",
+    )
+    site.add_argument("--out", required=True, type=Path, help="Output directory.")
+    site.add_argument(
+        "--rules",
+        default=DEFAULT_RULES_PATH,
+        type=Path,
+        help=f"Rule pack path (default: {DEFAULT_RULES_PATH})",
+    )
+    site.add_argument(
+        "--repo", default=DEFAULT_REPO, help="owner/repo the site links to."
+    )
+    site.add_argument(
+        "--vendor-cache",
+        type=Path,
+        help="Reuse verified third-party files from this directory.",
+    )
+    site.set_defaults(func=cmd_site)
 
     open_issues_parser = metrics_sub.add_parser(
         "open-issues", help="Open or update GitHub issues for eligible CI failures."
@@ -814,11 +846,8 @@ def cmd_report(args: argparse.Namespace) -> int:
         build_catalogue(conn),
         open_issue_backlog(conn),
     )
-    explore_path = args.reports_dir / "explore.sql"
-    dump_explore_sql(conn, explore_path)
     print(f"wrote {latest_path}")
     print(f"wrote {catalogue_path}")
-    print(f"wrote {explore_path}")
     return 0
 
 
@@ -851,6 +880,21 @@ def cmd_digest(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_site(args: argparse.Namespace) -> int:
+    """Build the static site into --out."""
+
+    conn = open_database(args.db)
+    db_path = build_site(
+        conn,
+        args.out,
+        rules_path=args.rules,
+        repo=args.repo,
+        vendor_cache=args.vendor_cache,
+    )
+    print(f"wrote {args.out} ({db_path.stat().st_size // 1024} KiB explore.db)")
+    return 0
+
+
 def cmd_dashboard(args: argparse.Namespace) -> int:
     """Print the dashboard page, or publish it as the pinned issue with --post."""
 
@@ -869,6 +913,7 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
         repo=args.repo,
         pending=pending,
         board_url=args.board_url,
+        site_url=args.site_url,
     )
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)

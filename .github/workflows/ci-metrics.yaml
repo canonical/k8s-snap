@@ -71,6 +71,10 @@ on:
         description: "Open a pull request with the accepted rules (otherwise only report them)"
         required: false
         default: "false"
+      publish_site:
+        description: "Also publish the CI failures website (otherwise only the daily cron does)"
+        required: false
+        default: "false"
 
 permissions: {}
 
@@ -78,6 +82,10 @@ env:
   # The GitHub Project board for CI issues, linked from the dashboard. Set it
   # as a repository variable; while it is unset the link is left out.
   METRICS_BOARD_URL: ${{ vars.CI_METRICS_BOARD_URL }}
+  # The published CI failures website (GitHub Pages). Set it once Pages is
+  # enabled for the repository (Settings > Pages > Source: GitHub Actions);
+  # until then the site job is skipped and the dashboard does not link it.
+  METRICS_SITE_URL: ${{ vars.CI_METRICS_SITE_URL }}
 
 jobs:
   open-issues:
@@ -223,6 +231,7 @@ jobs:
             --min-occurrences "${METRICS_MIN_OCCURRENCES}" \
             --min-runs "${METRICS_MIN_RUNS}" \
             --board-url "${METRICS_BOARD_URL}" \
+            --site-url "${METRICS_SITE_URL}" \
             --out ci/metrics-data/reports/dashboard.md \
             >> "${GITHUB_STEP_SUMMARY}"
 
@@ -322,6 +331,7 @@ jobs:
             --min-occurrences "${METRICS_MIN_OCCURRENCES}" \
             --min-runs "${METRICS_MIN_RUNS}" \
             --board-url "${METRICS_BOARD_URL}" \
+            --site-url "${METRICS_SITE_URL}" \
             --post)"
           echo "url=${url}" >> "${GITHUB_OUTPUT}"
 
@@ -351,6 +361,66 @@ jobs:
         run: |
           python ci/k8s-ci.py metrics check-rules --repo "${GITHUB_REPOSITORY}" \
             >> "${GITHUB_STEP_SUMMARY}"
+
+  site:
+    # Rebuilds the static site from the last pushed state and deploys it to
+    # GitHub Pages. Read-only on the repository; the Pages deployment is the
+    # only write, so this job alone holds pages and id-token permissions.
+    name: Publish CI failures website
+    needs: open-issues
+    if: >-
+      always() && vars.CI_METRICS_SITE_URL != '' &&
+      ((github.event_name == 'schedule' && github.event.schedule == '45 6 * * *') ||
+       (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_site == 'true'))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: write # deploy the built site
+      id-token: write # deploy-pages proves the deployment's origin with OIDC
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    concurrency:
+      group: ci-metrics-site
+      cancel-in-progress: false
+    steps:
+      - name: Check out trusted code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Fetch latest metrics state
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin ci-metrics
+          git checkout FETCH_HEAD -- ci/metrics-data/metrics.sql
+
+      - name: Install CI dependencies
+        working-directory: ci
+        run: python -m pip install --requirement requirements-ci.txt
+
+      - name: Rebuild metrics database from durable dump
+        run: python ci/k8s-ci.py metrics rebuild
+
+      - name: Build website
+        # Third-party scripts are downloaded from pinned versions and checked
+        # against SHA-256 digests in ci/metrics/website.py before use.
+        run: |
+          python ci/k8s-ci.py metrics site --repo "${GITHUB_REPOSITORY}" \
+            --out "${RUNNER_TEMP}/site"
+
+      - name: Audit the published database for secrets
+        run: python ci/k8s-ci.py metrics audit-secrets --db "${RUNNER_TEMP}/site/explore.db"
+
+      - name: Upload site
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ${{ runner.temp }}/site
+
+      - name: Deploy to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
   propose-rules:
     # Unprivileged: this job sends scrubbed log evidence to a model and turns

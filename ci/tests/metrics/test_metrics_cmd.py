@@ -17,10 +17,15 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from cmds.metrics import cmd_dashboard  # noqa: E402
 from cmds.metrics import cmd_ingest  # noqa: E402
 from cmds.metrics import cmd_report  # noqa: E402
-from cmds.metrics import cmd_audit_secrets, cmd_digest, cmd_rebuild  # noqa: E402
+from cmds.metrics import (  # noqa: E402
+    cmd_audit_secrets,
+    cmd_dashboard,
+    cmd_digest,
+    cmd_rebuild,
+    cmd_site,
+)
 from metrics.gh import GitHubUnavailable  # noqa: E402
 from metrics.store import initialise_database  # noqa: E402
 
@@ -137,7 +142,6 @@ class MetricsCommandTest(unittest.TestCase):
             self.assertEqual(cmd_report(args), 0)
 
             self.assertTrue((reports_dir / "latest.md").exists())
-            self.assertTrue((reports_dir / "explore.sql").exists())
             self.assertTrue((signatures_dir / "catalogue.md").exists())
 
     def _dashboard_args(self, db: Path, **overrides: object) -> argparse.Namespace:
@@ -151,6 +155,7 @@ class MetricsCommandTest(unittest.TestCase):
             min_occurrences=0,
             min_runs=1,
             board_url=None,
+            site_url=None,
             out=None,
             post=False,
             token=None,
@@ -189,6 +194,37 @@ class MetricsCommandTest(unittest.TestCase):
             publish.assert_called_once()
             self.assertEqual(stdout.getvalue(), result["url"] + "\n")
             self.assertIn("#7 created (not pinned)", stderr.getvalue())
+
+    def test_site_builds_into_out(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "metrics.db"
+            out = Path(tmp) / "site"
+            conn = sqlite3.connect(db)
+            initialise_database(conn)
+            conn.commit()
+            conn.close()
+            built = out / "explore.db"
+            args = argparse.Namespace(
+                db=db,
+                out=out,
+                rules=Path("ignored.yaml"),
+                repo="canonical/k8s-snap",
+                vendor_cache=None,
+            )
+
+            def fake_build(conn, out_dir, **kwargs):
+                out_dir.mkdir(parents=True)
+                built.write_bytes(b"x" * 2048)
+                self.assertEqual(kwargs["repo"], "canonical/k8s-snap")
+                return built
+
+            stdout = io.StringIO()
+            with redirect_stdout(stdout), mock.patch(
+                "cmds.metrics.build_site", side_effect=fake_build
+            ):
+                self.assertEqual(cmd_site(args), 0)
+
+            self.assertIn("(2 KiB explore.db)", stdout.getvalue())
 
     def test_digest_prints_mattermost_payload_with_report_link(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
