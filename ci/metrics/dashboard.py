@@ -14,6 +14,7 @@ not the wall clock), so the hourly job only commits it when something changed.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from typing import Any, Dict, List, Optional, Sequence
 from urllib.parse import quote
@@ -30,9 +31,18 @@ from metrics.report import (
 DASHBOARD_LABEL = "ci-health"
 DASHBOARD_MARKER = "<!-- k8s-ci-metrics:dashboard -->"
 DASHBOARD_TITLE = "CI health dashboard"
-TREND_RUNS = 20
+TREND_DAYS = 20
 WINDOW_DAYS = 30
 TOP_CAUSES = 10
+CLASS_COLOURS = {
+    "product.bug": "#e5534b",
+    "test.bug": "#f0883e",
+    "unknown": "#8b949e",
+    "external.dependency": "#a371f7",
+    "infra.provisioning": "#539bf5",
+    "infra.runner": "#39c5cf",
+    "ci.config": "#57ab5a",
+}
 DATASETTE_LITE = "https://lite.datasette.io/"
 EXPLORE_PATH = "ci/metrics-data/reports/explore.sql"
 
@@ -76,32 +86,34 @@ ORDER BY r.completed_at DESC""",
 }
 
 
-def run_trend(
-    conn: sqlite3.Connection, limit: int = TREND_RUNS
+def daily_trend(
+    conn: sqlite3.Connection, days: int = TREND_DAYS
 ) -> List[Dict[str, Any]]:
-    """Failed and unclassified job counts for the newest ``limit`` runs, oldest first."""
+    """Failed and unclassified job counts for the newest ``days`` days with runs.
+
+    One bar per day rather than per run keeps the axis readable: a day often
+    has both a nightly and a weekly run, or a manual re-run.
+    """
 
     rows = conn.execute(
         """
-        SELECT r.run_id, r.completed_at, w.name AS workflow,
+        SELECT date(r.completed_at) AS day, COUNT(DISTINCT r.run_id) AS runs,
                COUNT(v.job_id) AS failed,
                COALESCE(SUM(v.failure_class = 'unknown'), 0) AS unclassified
         FROM runs r
-        JOIN workflows w USING (workflow_id)
         LEFT JOIN v_job_class v ON v.run_id = r.run_id AND v.attempt = r.attempt
-        GROUP BY r.run_id, r.attempt
-        ORDER BY r.completed_at DESC, r.run_id DESC, r.attempt DESC
+        GROUP BY day
+        ORDER BY day DESC
         LIMIT ?
         """,
-        (limit,),
+        (days,),
     ).fetchall()
     return [
         {
-            "run_id": row[0],
-            "completed_at": row[1],
-            "workflow": row[2],
-            "failed": int(row[3]),
-            "unclassified": int(row[4]),
+            "day": row[0],
+            "runs": int(row[1]),
+            "failed": int(row[2]),
+            "unclassified": int(row[3]),
         }
         for row in reversed(rows)
     ]
@@ -209,7 +221,7 @@ def render_dashboard_markdown(
         _digest_overview(latest, previous)[0],
         "",
     ]
-    lines += _trend_section(run_trend(conn))
+    lines += _trend_section(daily_trend(conn))
     since = window_start(conn)
     jobs = failed_jobs_since(conn, since) if since else []
     lines += _class_section(jobs, since)
@@ -231,27 +243,19 @@ def render_dashboard_markdown(
 
 
 def _trend_section(trend: Sequence[Dict[str, Any]]) -> List[str]:
-    lines = ["## Failed jobs per run", ""]
+    lines = ["## Failed jobs per day", ""]
     if not trend:
         return lines + ["_No runs stored yet._", ""]
-    labels: List[str] = []
-    for run in trend:
-        label = str(run["completed_at"])[5:10]
-        if not str(run["workflow"]).lower().startswith("nightly"):
-            label += f" {str(run['workflow'])[:1].upper()}"
-        while label in labels:
-            label += "'"
-        labels.append(label)
     lines += [
-        f"The last {len(trend)} nightly and weekly runs (W = weekly). "
+        f"The last {len(trend)} days with a nightly or weekly run. "
         "Bars are failed jobs; the line is the part no rule explains yet.",
         "",
         "```mermaid",
         "xychart-beta",
-        "    x-axis [" + ", ".join(f'"{label}"' for label in labels) + "]",
+        "    x-axis [" + ", ".join(f'"{str(day["day"])[5:]}"' for day in trend) + "]",
         '    y-axis "Failed jobs"',
-        "    bar [" + ", ".join(str(run["failed"]) for run in trend) + "]",
-        "    line [" + ", ".join(str(run["unclassified"]) for run in trend) + "]",
+        "    bar [" + ", ".join(str(day["failed"]) for day in trend) + "]",
+        "    line [" + ", ".join(str(day["unclassified"]) for day in trend) + "]",
         "```",
         "",
     ]
@@ -265,8 +269,20 @@ def _class_section(jobs: Sequence[Dict[str, Any]], since: Optional[str]) -> List
         counts[job["class"]] = counts.get(job["class"], 0) + 1
     if not counts:
         return lines + ["_No failed jobs in this window._", ""]
-    lines += ["```mermaid", "pie showData"]
-    for name, count in sorted(counts.items(), key=lambda item: (-item[1], item[0])):
+    ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    # Mermaid colours slices by position, so pin each class to its colour;
+    # the default palettes are near-black on GitHub's dark theme.
+    palette = {
+        f"pie{index}": CLASS_COLOURS.get(name, "#768390")
+        for index, (name, _count) in enumerate(ranked, start=1)
+    }
+    palette.update(pieStrokeColor="#ffffff", pieSectionTextColor="#ffffff")
+    lines += [
+        "```mermaid",
+        "%%{init: " + json.dumps({"themeVariables": palette}) + "}%%",
+        "pie showData",
+    ]
+    for name, count in ranked:
         lines.append(f'    "{_class_label(name, count)}" : {count}')
     lines += ["```", ""]
     return lines

@@ -17,10 +17,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from metrics.dashboard import (  # noqa: E402
     DASHBOARD_LABEL,
     DASHBOARD_MARKER,
+    daily_trend,
     explore_url,
     publish_dashboard,
     render_dashboard_markdown,
-    run_trend,
 )
 from metrics.issues import GitHubIssueClient  # noqa: E402
 from metrics.report import render_digest_markdown  # noqa: E402
@@ -85,22 +85,25 @@ def _render(conn: sqlite3.Connection, **kwargs: Any) -> str:
 
 
 class DashboardRenderTest(unittest.TestCase):
-    def test_run_trend_counts_failed_and_unclassified_oldest_first(self) -> None:
-        trend = run_trend(_store())
+    def test_daily_trend_sums_runs_per_day_oldest_first(self) -> None:
+        trend = daily_trend(_store())
 
-        self.assertEqual([run["run_id"] for run in trend], [100, 101, 102])
-        self.assertEqual([run["failed"] for run in trend], [2, 1, 1])
-        self.assertEqual([run["unclassified"] for run in trend], [1, 0, 0])
+        self.assertEqual([day["day"] for day in trend], ["2026-10-12", "2026-10-13"])
+        self.assertEqual([day["runs"] for day in trend], [1, 2])
+        self.assertEqual([day["failed"] for day in trend], [2, 2])
+        self.assertEqual([day["unclassified"] for day in trend], [1, 0])
 
     def test_page_has_trend_and_class_charts(self) -> None:
         page = _render(_store())
 
         self.assertIn(DASHBOARD_MARKER, page)
         self.assertIn("xychart-beta", page)
-        self.assertIn('x-axis ["10-12", "10-13", "10-13 W"]', page)
-        self.assertIn("bar [2, 1, 1]", page)
-        self.assertIn("line [1, 0, 0]", page)
+        self.assertIn('x-axis ["10-12", "10-13"]', page)
+        self.assertIn("bar [2, 2]", page)
+        self.assertIn("line [1, 0]", page)
         self.assertIn("pie showData", page)
+        # Slices are coloured by class, largest first, not by theme position.
+        self.assertIn('"pie1": "#e5534b", "pie2": "#8b949e"', page)
         self.assertIn('"Product bugs" : 3', page)
         self.assertIn('"Unclassified" : 1', page)
 
