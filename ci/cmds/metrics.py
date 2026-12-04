@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Optional
 
 from cmds.mattermost import post_webhook
+from metrics.dashboard import publish_dashboard, render_dashboard_markdown
 from metrics.gh import DEFAULT_REPO, GitHubClient, GitHubUnavailable
 from metrics.ingest import InFlightRunError, dump_records, ingest_run
 from metrics.issues import (
@@ -46,7 +47,12 @@ from metrics.rollup import derive_rollup, derive_rollups, open_issue_backlog
 from metrics.router import apply_router
 from metrics.rules import DEFAULT_RULES_PATH, classify_signatures, load_rules
 from metrics.scrub import find_secrets
-from metrics.store import dump_database, open_database, rebuild_database
+from metrics.store import (
+    dump_database,
+    dump_explore_sql,
+    open_database,
+    rebuild_database,
+)
 
 REPO_ROOT = Path(__file__).parent.parent.parent
 DEFAULT_DB = REPO_ROOT / "ci/metrics-data/metrics.db"
@@ -277,7 +283,53 @@ def add_metrics_cmds(parser: argparse.ArgumentParser) -> None:
         help="Mattermost incoming webhook URL to post the digest to. Without it, "
         "the payload is only printed.",
     )
+    digest.add_argument(
+        "--dashboard-url",
+        default=None,
+        help="Link the digest to this dashboard (the pinned CI health issue).",
+    )
     digest.set_defaults(func=cmd_digest)
+
+    dashboard = metrics_sub.add_parser(
+        "dashboard",
+        help="Render the CI health dashboard (Markdown with Mermaid charts).",
+    )
+    dashboard.add_argument(
+        "--db",
+        default=DEFAULT_DB,
+        type=Path,
+        help=f"SQLite database path (default: {DEFAULT_DB})",
+    )
+    dashboard.add_argument(
+        "--repo", default=DEFAULT_REPO, help="owner/repo the links point to."
+    )
+    dashboard.add_argument(
+        "--min-occurrences",
+        type=int,
+        default=0,
+        help="List not-yet-filed issue candidates at this threshold (0 leaves "
+        "the list out).",
+    )
+    dashboard.add_argument(
+        "--min-runs",
+        type=int,
+        default=1,
+        help="Minimum distinct runs for the not-yet-filed list.",
+    )
+    dashboard.add_argument(
+        "--board-url", default=None, help="GitHub Project board for CI issues."
+    )
+    dashboard.add_argument("--out", type=Path, help="Also write the page to this file.")
+    dashboard.add_argument(
+        "--post",
+        action="store_true",
+        help="Create or update the pinned dashboard issue and print its URL "
+        "instead of the page.",
+    )
+    dashboard.add_argument(
+        "--token", help="GitHub token for --post; prefer BOT_TOKEN in CI."
+    )
+    dashboard.set_defaults(func=cmd_dashboard)
 
     open_issues_parser = metrics_sub.add_parser(
         "open-issues", help="Open or update GitHub issues for eligible CI failures."
@@ -762,8 +814,11 @@ def cmd_report(args: argparse.Namespace) -> int:
         build_catalogue(conn),
         open_issue_backlog(conn),
     )
+    explore_path = args.reports_dir / "explore.sql"
+    dump_explore_sql(conn, explore_path)
     print(f"wrote {latest_path}")
     print(f"wrote {catalogue_path}")
+    print(f"wrote {explore_path}")
     return 0
 
 
@@ -787,11 +842,50 @@ def cmd_digest(args: argparse.Namespace) -> int:
         open_issue_backlog(conn),
         repo=args.repo,
         pending=pending,
+        dashboard_url=args.dashboard_url,
     )
     payload = {"text": text}
     print(json.dumps(payload))
     if args.webhook:
         post_webhook(args.webhook, payload)
+    return 0
+
+
+def cmd_dashboard(args: argparse.Namespace) -> int:
+    """Print the dashboard page, or publish it as the pinned issue with --post."""
+
+    conn = open_database(args.db)
+    pending = (
+        pending_candidates(
+            conn, min_occurrences=args.min_occurrences, min_runs=args.min_runs
+        )
+        if args.min_occurrences
+        else None
+    )
+    text = render_dashboard_markdown(
+        conn,
+        derive_rollups(conn),
+        open_issue_backlog(conn),
+        repo=args.repo,
+        pending=pending,
+        board_url=args.board_url,
+    )
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(text, encoding="utf-8")
+    if not args.post:
+        print(text, end="")
+        return 0
+    result = publish_dashboard(
+        GitHubIssueClient(repo=args.repo, token=args.token), text
+    )
+    print(
+        "dashboard issue #{number} {action}{pin}".format(
+            **result, pin="" if result["pinned"] else " (not pinned)"
+        ),
+        file=sys.stderr,
+    )
+    print(result["url"])
     return 0
 
 

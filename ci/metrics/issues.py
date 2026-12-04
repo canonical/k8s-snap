@@ -11,6 +11,7 @@ import os
 import re
 import sqlite3
 import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import (
@@ -60,6 +61,19 @@ query($owner: String!, $name: String!, $number: Int!) {
       }
     }
   }
+}
+"""
+
+PINNED_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) { id isPinned }
+  }
+}
+"""
+PIN_MUTATION = """
+mutation($id: ID!) {
+  pinIssue(input: {issueId: $id}) { issue { isPinned } }
 }
 """
 
@@ -310,6 +324,38 @@ class GitHubIssueClient:
             },
         )
         return _closer_sha(payload, self.repo)
+
+    def pin_issue(self, number: int) -> bool:
+        """Pin ``number`` to the repository; False if GitHub refuses (e.g. 3 pinned)."""
+
+        owner, name = self.repo.split("/", 1)
+        payload = self._request(
+            "POST",
+            "graphql",
+            json={
+                "query": PINNED_QUERY,
+                "variables": {"owner": owner, "name": name, "number": number},
+            },
+        )
+        issue = (((payload or {}).get("data") or {}).get("repository") or {}).get(
+            "issue"
+        ) or {}
+        if issue.get("isPinned"):
+            return True
+        if not issue.get("id"):
+            return False
+        payload = self._request(
+            "POST",
+            "graphql",
+            json={"query": PIN_MUTATION, "variables": {"id": issue["id"]}},
+        )
+        if (payload or {}).get("errors"):
+            print(
+                f"could not pin issue #{number}: {payload['errors'][0].get('message')}",
+                file=sys.stderr,
+            )
+            return False
+        return True
 
 
 def _closer_sha(payload: Any, repo: str) -> Optional[str]:

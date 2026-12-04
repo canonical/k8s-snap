@@ -28,6 +28,17 @@ code PR. The workflow pushes back to `ci-metrics` by compare-and-swap, never
   force-added to the commit despite being gitignored on `main` (the ignore
   rule exists so local `tox -e metrics` runs don't dirty a `main` checkout;
   it does not apply to the facts this branch is meant to carry).
+- **`reports/dashboard.md`** — the CI health dashboard (`metrics dashboard`):
+  failed jobs per run, failures by kind and the top causes as Mermaid charts
+  and tables, plus open and not-yet-filed issues. It is also the run summary
+  of every workflow run, and the daily digest job mirrors it into a pinned
+  issue labelled `ci-health` that the Mattermost digest links to. Set the
+  `CI_METRICS_BOARD_URL` repository variable to link a GitHub Project board.
+- **`reports/explore.sql`** — the whole store as one self-contained SQL
+  script (schema, views and data). The dashboard links it into
+  [Datasette Lite](https://lite.datasette.io/), which loads it in the
+  browser for ad-hoc queries; `metrics.sql` alone cannot be loaded there,
+  because it carries data only.
 
 Nothing here is edited by hand. To inspect or rebuild locally:
 
@@ -46,7 +57,7 @@ python ci/k8s-ci.py metrics rollup | less
 |---|---|
 | `workflow_run` completion of Nightly/Weekly/Lint and integration | Ingests just the run that completed, classifies, regenerates reports, dry-runs (or posts, if `post_issues` was set) the issue bridge. Lowest latency. |
 | Hourly `schedule` | Re-ingests a short backfill window for the two scheduled workflows only, to self-heal any `workflow_run` delivery GitHub dropped. Ingest is an upsert keyed on `(run_id, attempt)`, so overlap with the per-run trigger is harmless. |
-| Daily `schedule` | Everything the hourly run does, plus a Mattermost digest (`metrics digest`) leading with attribution and delta, per the delivery plan. |
+| Daily `schedule` | Everything the hourly run does, plus a Mattermost digest (`metrics digest`) leading with attribution and delta, per the delivery plan, and a refresh of the pinned dashboard issue the digest links to. |
 | `workflow_dispatch` | Manual trigger. `post_issues: true` posts real issues instead of dry-running; an optional `backfill_since` input (e.g. `90d`) re-ingests a historical window, for the one-time Day-0 baseline the delivery plan describes. |
 
 The issue bridge itself (`metrics open-issues`) stays `--dry-run` by default

@@ -17,6 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from cmds.metrics import cmd_dashboard  # noqa: E402
 from cmds.metrics import cmd_ingest  # noqa: E402
 from cmds.metrics import cmd_report  # noqa: E402
 from cmds.metrics import cmd_audit_secrets, cmd_digest, cmd_rebuild  # noqa: E402
@@ -136,7 +137,58 @@ class MetricsCommandTest(unittest.TestCase):
             self.assertEqual(cmd_report(args), 0)
 
             self.assertTrue((reports_dir / "latest.md").exists())
+            self.assertTrue((reports_dir / "explore.sql").exists())
             self.assertTrue((signatures_dir / "catalogue.md").exists())
+
+    def _dashboard_args(self, db: Path, **overrides: object) -> argparse.Namespace:
+        conn = sqlite3.connect(db)
+        initialise_database(conn)
+        conn.commit()
+        conn.close()
+        values = dict(
+            db=db,
+            repo="canonical/k8s-snap",
+            min_occurrences=0,
+            min_runs=1,
+            board_url=None,
+            out=None,
+            post=False,
+            token=None,
+        )
+        values.update(overrides)
+        return argparse.Namespace(**values)
+
+    def test_dashboard_prints_the_page_and_writes_out(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "reports" / "dashboard.md"
+            args = self._dashboard_args(Path(tmp) / "metrics.db", out=out)
+
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                self.assertEqual(cmd_dashboard(args), 0)
+
+            self.assertIn("# CI health dashboard", stdout.getvalue())
+            self.assertEqual(out.read_text(encoding="utf-8"), stdout.getvalue())
+
+    def test_dashboard_post_prints_only_the_issue_url(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self._dashboard_args(Path(tmp) / "metrics.db", post=True, token="t")
+            result = {
+                "number": 7,
+                "url": "https://github.com/canonical/k8s-snap/issues/7",
+                "action": "created",
+                "pinned": False,
+            }
+
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr), mock.patch(
+                "cmds.metrics.publish_dashboard", return_value=result
+            ) as publish:
+                self.assertEqual(cmd_dashboard(args), 0)
+
+            publish.assert_called_once()
+            self.assertEqual(stdout.getvalue(), result["url"] + "\n")
+            self.assertIn("#7 created (not pinned)", stderr.getvalue())
 
     def test_digest_prints_mattermost_payload_with_report_link(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -165,6 +217,7 @@ class MetricsCommandTest(unittest.TestCase):
                 min_occurrences=0,
                 min_runs=1,
                 webhook=None,
+                dashboard_url=None,
             )
 
             stdout = io.StringIO()
