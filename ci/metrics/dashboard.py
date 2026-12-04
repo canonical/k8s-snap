@@ -44,46 +44,6 @@ CLASS_COLOURS = {
     "ci.config": "#57ab5a",
 }
 DATASETTE_LITE = "https://lite.datasette.io/"
-EXPLORE_PATH = "ci/metrics-data/reports/explore.sql"
-
-# Saved Datasette queries, linked from the page. ``:test`` becomes a form field.
-EXPLORE_QUERIES = {
-    "unclassified failures": """
-SELECT s.signature_id, COUNT(*) AS jobs, MAX(r.completed_at) AS last_seen,
-       s.exemplar_excerpt
-FROM v_job_class v
-JOIN jobs j USING (job_id)
-JOIN runs r ON r.run_id = j.run_id AND r.attempt = j.attempt
-JOIN signatures s ON s.signature_id = j.signature_id
-WHERE v.failure_class = 'unknown'
-GROUP BY s.signature_id
-ORDER BY jobs DESC""",
-    "failures per rule": """
-SELECT COALESCE(
-         (SELECT sc.rule_id FROM v_signature_class sc
-          WHERE sc.signature_id = j.signature_id
-            AND sc.substrate IN ('*', cfg.substrate)
-          ORDER BY (sc.substrate <> '*') DESC LIMIT 1),
-         j.router_rule_id, '(none)') AS rule,
-       v.failure_class, COUNT(*) AS jobs, COUNT(DISTINCT j.run_id) AS runs,
-       MAX(r.completed_at) AS last_seen
-FROM v_job_class v
-JOIN jobs j USING (job_id)
-JOIN configs cfg ON cfg.config_id = j.config_id
-JOIN runs r ON r.run_id = j.run_id AND r.attempt = j.attempt
-GROUP BY rule, v.failure_class
-ORDER BY jobs DESC""",
-    "one test's history": """
-SELECT r.completed_at, t.nodeid, cfg.substrate, cfg.arch, v.failure_class,
-       j.html_url
-FROM jobs j
-JOIN tests t USING (test_id)
-JOIN configs cfg USING (config_id)
-JOIN v_job_class v USING (job_id)
-JOIN runs r ON r.run_id = j.run_id AND r.attempt = j.attempt
-WHERE t.nodeid LIKE '%' || :test || '%'
-ORDER BY r.completed_at DESC""",
-}
 
 
 def daily_trend(
@@ -185,14 +145,16 @@ def top_causes(
     return ranked[:limit]
 
 
-def explore_url(repo: str, ref: str = "ci-metrics", query: str = "") -> str:
-    """A Datasette Lite link that loads the published store, optionally at a query."""
+def site_link(site_url: str, page: str = "") -> str:
+    """A link into the CI failures website, e.g. ``#/cause/<rule>``."""
 
-    source = f"https://raw.githubusercontent.com/{repo}/{ref}/{EXPLORE_PATH}"
-    url = f"{DATASETTE_LITE}?sql={quote(source, safe='')}"
-    if query:
-        url += "#/data?sql=" + quote(" ".join(query.split()), safe="")
-    return url
+    return site_url.rstrip("/") + "/" + (f"#/{page}" if page else "")
+
+
+def datasette_url(site_url: str) -> str:
+    """Datasette Lite with the site's published ``explore.db`` loaded."""
+
+    return f"{DATASETTE_LITE}?url=" + quote(site_link(site_url) + "explore.db", safe="")
 
 
 def render_dashboard_markdown(
@@ -203,6 +165,7 @@ def render_dashboard_markdown(
     repo: str,
     pending: Optional[Sequence[Any]] = None,
     board_url: Optional[str] = None,
+    site_url: Optional[str] = None,
     ref: str = "ci-metrics",
 ) -> str:
     lines = [f"# {DASHBOARD_TITLE}", "", DASHBOARD_MARKER, ""]
@@ -228,7 +191,9 @@ def render_dashboard_markdown(
     issue_by_signature = {
         row["signature_id"]: row["issue_number"] for row in open_issue_rows
     }
-    lines += _causes_section(top_causes(jobs, issue_by_signature), since, repo)
+    lines += _causes_section(
+        top_causes(jobs, issue_by_signature), since, repo, site_url
+    )
     lines += _open_issues_section(
         open_issue_rows,
         heading=f"## Open CI issues ({len(open_issue_rows)})",
@@ -238,7 +203,7 @@ def render_dashboard_markdown(
     if pending:
         lines += _pending_section(pending)
         lines.append("")
-    lines += _links_section(repo, ref, board_url)
+    lines += _links_section(repo, ref, board_url, site_url)
     return "\n".join(lines) + "\n"
 
 
@@ -289,7 +254,10 @@ def _class_section(jobs: Sequence[Dict[str, Any]], since: Optional[str]) -> List
 
 
 def _causes_section(
-    causes: Sequence[Dict[str, Any]], since: Optional[str], repo: str
+    causes: Sequence[Dict[str, Any]],
+    since: Optional[str],
+    repo: str,
+    site_url: Optional[str] = None,
 ) -> List[str]:
     lines = [f"## Top causes (since {since})", ""]
     if not causes:
@@ -304,6 +272,9 @@ def _causes_section(
             if cause["rule"]
             else "_no rule yet_"
         )
+        if site_url:
+            page = "cause/" + quote(cause["rule"] or "_none", safe="")
+            name = f"[{name}]({site_link(site_url, page)})"
         issues = ", ".join(
             f"[#{n}](https://github.com/{repo}/issues/{n})"
             for n in sorted(cause["issues"])
@@ -324,7 +295,9 @@ def _causes_section(
     return lines + [""]
 
 
-def _links_section(repo: str, ref: str, board_url: Optional[str]) -> List[str]:
+def _links_section(
+    repo: str, ref: str, board_url: Optional[str], site_url: Optional[str]
+) -> List[str]:
     blob = f"https://github.com/{repo}/blob/{ref}/ci/metrics-data"
     links = [
         f"[Full report]({blob}/reports/latest.md)",
@@ -333,18 +306,30 @@ def _links_section(repo: str, ref: str, board_url: Optional[str]) -> List[str]:
     ]
     if board_url:
         links.append(f"[Issue board]({board_url})")
-    queries = [
-        f"[{name}]({explore_url(repo, ref, sql)})"
-        for name, sql in EXPLORE_QUERIES.items()
-    ]
-    return [
-        "## Dig deeper",
-        "",
-        " · ".join(links),
-        "",
-        "Query the whole store in your browser (Datasette Lite, nothing to install): "
-        f"[all tables]({explore_url(repo, ref)}) · " + " · ".join(queries),
-    ]
+    lines = ["## Dig deeper", ""]
+    if site_url:
+        pages = " · ".join(
+            f"[{name}]({site_link(site_url, page)})"
+            for name, page in (
+                ("causes", "causes"),
+                ("tests", "tests"),
+                ("heatmap", "heatmap"),
+                ("classifier", "classifier"),
+                ("SQL", "sql"),
+            )
+        )
+        lines += [
+            f"**[CI failures website]({site_link(site_url)})**: trends per cause, "
+            f"test and signature, all queryable in your browser ({pages}).",
+            "",
+        ]
+    lines.append(" · ".join(links))
+    if site_url:
+        lines += [
+            "",
+            f"Or open the whole store in [Datasette Lite]({datasette_url(site_url)}).",
+        ]
+    return lines
 
 
 def _class_label(failure_class: str, count: int = 1) -> str:

@@ -370,19 +370,6 @@ def dump_database(conn: sqlite3.Connection, dump_path: Path) -> bytes:
     return data
 
 
-def dump_explore_sql(conn: sqlite3.Connection, path: Path) -> None:
-    """Write a self-contained SQL script (schema, views and data) of the store.
-
-    The durable dump holds data only, because the schema comes from this
-    module. Tools that load one SQL file, such as Datasette Lite, need both.
-    """
-
-    data = ("\n".join(conn.iterdump()) + "\n").encode("utf-8")
-    if path.exists() and path.read_bytes() == data:
-        return
-    _atomic_write(path, data)
-
-
 def _get_or_create_workflow(conn: sqlite3.Connection, record: Any) -> int:
     workflow_id = _stable_id("workflow", (record.workflow_name,))
     conn.execute(

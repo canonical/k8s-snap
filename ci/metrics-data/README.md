@@ -34,12 +34,6 @@ code PR. The workflow pushes back to `ci-metrics` by compare-and-swap, never
   of every workflow run, and the daily digest job mirrors it into a pinned
   issue labelled `ci-health` that the Mattermost digest links to. Set the
   `CI_METRICS_BOARD_URL` repository variable to link a GitHub Project board.
-- **`reports/explore.sql`** — the whole store as one self-contained SQL
-  script (schema, views and data). The dashboard links it into
-  [Datasette Lite](https://lite.datasette.io/), which loads it in the
-  browser for ad-hoc queries; `metrics.sql` alone cannot be loaded there,
-  because it carries data only.
-
 Nothing here is edited by hand. To inspect or rebuild locally:
 
 ```sh
@@ -47,6 +41,34 @@ git fetch origin ci-metrics
 git show origin/ci-metrics:ci/metrics-data/metrics.sql > ci/metrics-data/metrics.sql
 python ci/k8s-ci.py metrics rebuild
 python ci/k8s-ci.py metrics rollup | less
+```
+
+## The CI failures website
+
+`metrics site` builds a static website for people on the team: trends per
+cause, test and signature, an outage heatmap, how the classifier is doing,
+the CI issues, and a SQL page. There is no server. The page loads
+`explore.db`, a copy of the store with flattening views (`v_failures`,
+`v_runs`, `v_issues`), the rule pack (`rules`) and one-line summaries
+(`signature_headlines`), into the browser with sql.js, and every chart is a
+query whose SQL is one click away. The same file opens in Datasette Lite.
+
+The `site` job in the workflow publishes it to GitHub Pages daily, or on
+dispatch with `publish_site`. It needs a one-time setup by a repository admin:
+
+1. Settings > Pages > Build and deployment > Source: **GitHub Actions**.
+2. Set the repository variable `CI_METRICS_SITE_URL` to the Pages URL
+   (`https://<owner>.github.io/<repo>/`). Until it is set, the job is skipped
+   and the dashboard does not link the site.
+
+The site's JavaScript libraries (sql.js, Vega, Vega-Lite, vega-embed) are
+downloaded at build time from pinned versions and checked against SHA-256
+digests in `ci/metrics/website.py`, so the page loads no code from a CDN.
+To preview locally:
+
+```sh
+python ci/k8s-ci.py metrics site --out /tmp/site
+python -m http.server --directory /tmp/site 8000   # open http://localhost:8000
 ```
 
 ## What runs when
