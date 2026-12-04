@@ -148,6 +148,52 @@ class BuildSiteTest(unittest.TestCase):
         self.assertEqual(first_rule, (1, "infra-disk-full"))
         self.assertEqual(headlines, 2)
 
+    def test_config_view_parses_the_matrix_dimensions(self) -> None:
+        with TemporaryDirectory() as tmp:
+            store = _store()
+            store.executemany(
+                "INSERT INTO configs (config_id, os, arch, channel, flavor, substrate)"
+                " VALUES (?, ?, ?, ?, '', ?)",
+                [
+                    (2, "ubuntu:24.04", "arm64", "1.35-strict/stable", "lxd"),
+                    (3, "jammy", "amd64", "latest/edge", "multipass"),
+                    (4, "", "", "", ""),
+                ],
+            )
+            store.commit()
+            db = build_site(
+                store,
+                Path(tmp) / "site",
+                rules_path=DEFAULT_RULES_PATH,
+                repo="canonical/k8s-snap",
+                fetch=FakeFetch(),
+                now=NOW,
+            )
+            conn = sqlite3.connect(db)
+            rows = conn.execute("""
+                SELECT config_id, ubuntu, track, risk, arch, substrate
+                FROM v_config ORDER BY config_id
+                """).fetchall()
+            exposure = conn.execute("""
+                SELECT run_id, ubuntu, track FROM v_exposure ORDER BY run_id
+                """).fetchall()
+            conn.close()
+
+        self.assertEqual(
+            rows,
+            [
+                (1, "24.04", "1.37", "edge", "amd64", "lxd"),
+                (2, "24.04", "1.35", "stable", "arm64", "lxd"),
+                (3, "22.04", "latest", "edge", "amd64", "multipass"),
+                (4, None, None, None, None, None),
+            ],
+        )
+        # Every run collected tests in config 1 (see _insert_run).
+        self.assertEqual(
+            exposure,
+            [(100, "24.04", "1.37"), (101, "24.04", "1.37"), (102, "24.04", "1.37")],
+        )
+
     def test_rebuild_replaces_the_database(self) -> None:
         with TemporaryDirectory() as tmp:
             out = Path(tmp) / "site"

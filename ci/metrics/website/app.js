@@ -415,6 +415,245 @@ ORDER BY day`;
   });
 }
 
+
+// ---------------------------------------------------------------- where it fails
+//
+// Only failed jobs are stored, so "only on 22.04" needs a denominator:
+// v_exposure says which matrix configs ran tests in each run. A value is
+// compared over the runs since the failure first appeared.
+
+const DIMENSIONS = [
+  ["ubuntu", "Ubuntu"],
+  ["track", "Kubernetes track"],
+  ["risk", "Channel risk"],
+  ["arch", "Architecture"],
+  ["substrate", "Substrate"],
+];
+const VERSIONED = new Set(["ubuntu", "track"]);
+
+function compareValues(a, b) {
+  const rank = (v) => (v === "latest" ? [Infinity] : /^\d+(\.\d+)*$/.test(v) ? v.split(".").map(Number) : null);
+  const ra = rank(String(a));
+  const rb = rank(String(b));
+  if (ra && rb) {
+    for (let i = 0; i < Math.max(ra.length, rb.length); i++) {
+      const d = (ra[i] ?? 0) - (rb[i] ?? 0);
+      if (d) return d;
+    }
+    return 0;
+  }
+  return String(a).localeCompare(String(b));
+}
+
+// Consecutive versions collapse into ranges: 1.32, 1.33, 1.34, 1.35 -> 1.32–1.35.
+function formatValues(dim, values, ordered) {
+  const chosen = new Set(values);
+  if (!VERSIONED.has(dim)) return [...chosen].sort(compareValues).join(", ");
+  const parts = [];
+  let run = [];
+  const flush = () => {
+    if (run.length >= 3) parts.push(`${run[0]}–${run[run.length - 1]}`);
+    else parts.push(...run);
+    run = [];
+  };
+  for (const value of ordered) {
+    if (chosen.has(value)) run.push(value);
+    else flush();
+  }
+  flush();
+  for (const value of [...chosen].sort(compareValues)) if (!ordered.includes(value)) parts.push(value);
+  return parts.join(", ");
+}
+
+function exposureSql(dim, cond) {
+  return `
+WITH f AS (SELECT * FROM v_failures WHERE ${cond}),
+tested AS (
+  SELECT ${dim} AS value, COUNT(DISTINCT run_id) AS runs_tested
+  FROM v_exposure
+  WHERE ${dim} IS NOT NULL AND completed_at >= (SELECT MIN(completed_at) FROM f)
+  GROUP BY 1
+),
+failed AS (
+  SELECT ${dim} AS value, COUNT(DISTINCT run_id) AS runs_failed, COUNT(*) AS jobs
+  FROM f WHERE ${dim} IS NOT NULL GROUP BY 1
+)
+SELECT value, runs_tested, COALESCE(runs_failed, 0) AS runs_failed, COALESCE(jobs, 0) AS jobs
+FROM tested LEFT JOIN failed USING (value)
+UNION ALL
+SELECT value, 0, runs_failed, jobs FROM failed WHERE value NOT IN (SELECT value FROM tested)`;
+}
+
+function finding(dim, label, rows) {
+  const ordered = rows.filter((r) => r.runs_tested > 0).map((r) => r.value).sort(compareValues);
+  const hit = rows.filter((r) => r.runs_failed > 0);
+  // A value that ran only once proves little either way.
+  const clean = rows.filter((r) => r.runs_failed === 0 && r.runs_tested >= 2);
+  if (!hit.length) return null;
+  const names = (rs) => formatValues(dim, rs.map((r) => r.value), ordered);
+  const head = h("strong", {}, `${label}: `);
+  if (!clean.length) {
+    if (hit.length > 1) return h("li", {}, head, `all of ${names(hit)}`);
+    const rare = rows.filter((r) => r.runs_failed === 0 && r.runs_tested > 0);
+    return h(
+      "li",
+      {},
+      head,
+      names(hit),
+      rare.length ? ` (${names(rare)} ran too rarely to compare)` : ", the only one tested",
+    );
+  }
+  const runs = Math.min(...clean.map((r) => r.runs_tested));
+  return h(
+    "li",
+    { class: "narrow" },
+    head,
+    "only ",
+    h("strong", {}, names(hit)),
+    ` — never on ${names(clean)}, which ran in at least ${runs} runs since it first failed`,
+  );
+}
+
+function rateBar(row) {
+  const rate = row.runs_tested ? Math.min(100, Math.round((100 * row.runs_failed) / row.runs_tested)) : null;
+  if (rate === null) return h("span", { class: "muted" }, "not in matrix");
+  return h("div", { class: "rate" }, h("span", { style: `width:${rate}%` }), h("em", {}, `${rate}%`));
+}
+
+function dimensionTable(dim, label, cond, params) {
+  const sql = exposureSql(dim, cond);
+  const rows = q(sql, params).sort((a, b) => compareValues(a.value, b.value));
+  return {
+    rows,
+    node: h(
+      "div",
+      { class: "dimension" },
+      h("div", { class: "card-head" }, h("h3", {}, label), h("span", { class: "hint" }, sqlLink(sql, params))),
+      table(
+        [
+          { label: "Value", key: "value" },
+          { label: "Failed / tested runs", key: "runs_failed", num: true, render: (r) => `${r.runs_failed} / ${r.runs_tested || "–"}` },
+          { label: "Hit rate", key: "runs_tested", render: rateBar },
+          { label: "Jobs", key: "jobs", num: true },
+        ],
+        rows,
+        { limit: 50 },
+      ),
+    ),
+  };
+}
+
+function matrixChart(rowDim, rowLabel, colDim, colLabel, cond, params) {
+  const sql = `
+WITH f AS (SELECT * FROM v_failures WHERE ${cond}),
+tested AS (
+  SELECT ${rowDim} AS r, ${colDim} AS c, COUNT(DISTINCT run_id) AS runs_tested
+  FROM v_exposure
+  WHERE ${rowDim} IS NOT NULL AND ${colDim} IS NOT NULL
+    AND completed_at >= (SELECT MIN(completed_at) FROM f)
+  GROUP BY 1, 2
+),
+failed AS (
+  SELECT ${rowDim} AS r, ${colDim} AS c, COUNT(DISTINCT run_id) AS runs_failed, COUNT(*) AS jobs
+  FROM f GROUP BY 1, 2
+)
+SELECT t.r AS ${rowDim}, t.c AS ${colDim}, t.runs_tested,
+       COALESCE(fl.runs_failed, 0) AS runs_failed, COALESCE(fl.jobs, 0) AS jobs,
+       MIN(100, ROUND(100.0 * COALESCE(fl.runs_failed, 0) / t.runs_tested, 1)) AS hit_rate
+FROM tested t LEFT JOIN failed fl ON fl.r = t.r AND fl.c = t.c`;
+  const rows = q(sql, params);
+  const order = (dim) => [...new Set(rows.map((r) => r[dim]))].sort(compareValues);
+  const top = Math.max(25, ...rows.map((r) => r.hit_rate || 0));
+  const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  return chartCard(
+    `${rowLabel} × ${colLabel}`,
+    "share of runs it failed in; cell text is failed / tested runs",
+    sql,
+    params,
+    {
+      encoding: {
+        x: { field: colDim, type: "ordinal", title: colLabel, sort: order(colDim), axis: { labelAngle: 0 } },
+        y: { field: rowDim, type: "ordinal", title: rowLabel, sort: order(rowDim) },
+      },
+      layer: [
+        {
+          mark: { type: "rect", tooltip: true, stroke: "#8b949e", strokeWidth: 0.5 },
+          encoding: {
+            // Tested but never failed is neutral, not the pale end of the scale.
+            color: {
+              condition: { test: "datum.runs_failed === 0", value: dark ? "#21262d" : "#eef1f4" },
+              field: "hit_rate",
+              type: "quantitative",
+              title: "% of runs",
+              scale: { domain: [0, top], scheme: "orangered" },
+            },
+            tooltip: [
+              { field: rowDim, title: rowLabel },
+              { field: colDim, title: colLabel },
+              { field: "runs_failed", title: "runs it failed in" },
+              { field: "runs_tested", title: "runs that tested it" },
+              { field: "jobs", title: "failed jobs" },
+            ],
+          },
+        },
+        {
+          mark: { type: "text", fontSize: 11 },
+          encoding: {
+            text: { field: "label" },
+            color: {
+              condition: [
+                { test: "datum.runs_failed === 0", value: dark ? "#9198a1" : "#59636e" },
+                { test: `datum.hit_rate > ${top / 2}`, value: "#ffffff" },
+              ],
+              value: "#1f2328",
+            },
+          },
+        },
+      ],
+    },
+    { height: Math.max(80, 34 * order(rowDim).length), map: (r) => ({ ...r, label: `${r.runs_failed}/${r.runs_tested}` }) },
+  );
+}
+
+// "Where it fails" for any slice of v_failures: findings, per-dimension
+// tables and two matrices.
+function whereItFails(cond, params) {
+  const tables = DIMENSIONS.map(([dim, label]) => ({ dim, label, ...dimensionTable(dim, label, cond, params) }));
+  const findings = tables.map((t) => finding(t.dim, t.label, t.rows)).filter(Boolean);
+  const narrow = findings.filter((f) => f.classList.contains("narrow"));
+  const runs = one(`SELECT COUNT(DISTINCT run_id) AS n FROM v_failures WHERE ${cond}`, params).n;
+  const thin =
+    narrow.length && runs < 3
+      ? h(
+          "p",
+          { class: "muted" },
+          `It failed in only ${runs} run${runs === 1 ? "" : "s"}, so read these as hints: one bad night can touch a few tracks by chance.`,
+        )
+      : null;
+  return [
+    card(
+      "Where it fails",
+      "compared with where the tests ran, since it first failed",
+      findings.length
+        ? h(
+            "div",
+            {},
+            h("p", {}, narrow.length ? h("strong", {}, "It is specific to part of the matrix:") : "It is not specific to any part of the matrix:"),
+            h("ul", { class: "findings" }, narrow.length ? [...narrow, ...findings.filter((f) => !narrow.includes(f))] : findings),
+            thin,
+          )
+        : h("p", { class: "muted" }, "None of these failures ran in a matrix config, so there is nothing to compare."),
+      h("div", { class: "dimensions" }, tables.map((t) => t.node)),
+    ),
+    h(
+      "div",
+      { class: "grid" },
+      matrixChart("ubuntu", "Ubuntu", "track", "Kubernetes track", cond, params),
+      matrixChart("arch", "Architecture", "track", "Kubernetes track", cond, params),
+    ),
+  ];
+}
+
 // ---------------------------------------------------------------- pages
 
 function overview() {
@@ -572,19 +811,8 @@ function cause(id) {
       ["last seen", day(k.last_seen)],
       ["issues", issues.length ? issues.flatMap((i, n) => (n ? [", ", issueLink(i.issue_number, i.issue_state)] : [issueLink(i.issue_number, i.issue_state)])) : "none"],
     ]),
-    h(
-      "div",
-      { class: "grid" },
-      perDayByFieldChart("arch", "Failed jobs per day, by architecture", where, p, "is it getting better?"),
-      tableCard(
-        "Where it fails",
-        "",
-        `SELECT substrate || ' · ' || arch || ' · ' || channel AS config, COUNT(*) AS jobs, MAX(day) AS last_seen
-         FROM v_failures ${where} GROUP BY substrate, arch, channel ORDER BY jobs DESC`,
-        p,
-        [COL.config, COL.jobs, COL.last],
-      ),
-    ),
+    perDayByFieldChart("ubuntu", "Failed jobs per day, by Ubuntu release", where, p, "is it getting better?"),
+    ...whereItFails("rule_id IS $rule", p),
     tableCard(
       "Tests",
       "",
@@ -610,7 +838,7 @@ function recentJobs(where, params, { showCause = true, showTest = true } = {}) {
   return tableCard(
     "Latest failed jobs",
     "newest first",
-    `SELECT day, test, rule_id, failure_class, substrate || ' · ' || arch || ' · ' || channel AS config,
+    `SELECT day, test, rule_id, failure_class, substrate || ' · ' || COALESCE(ubuntu, '?') || ' · ' || arch || ' · ' || channel AS config,
             failed_step_name, html_url
      FROM v_failures ${where} ORDER BY completed_at DESC, job_id DESC LIMIT 100`,
     params,
@@ -651,7 +879,7 @@ function signature(id) {
     h(
       "div",
       { class: "grid" },
-      perDayByFieldChart("arch", "Failed jobs per day, by architecture", where, p, ""),
+      perDayByFieldChart("ubuntu", "Failed jobs per day, by Ubuntu release", where, p, ""),
       card(
         "Example error",
         `extractor v${sig.extractor_version}, normaliser v${sig.normaliser_version}`,
@@ -667,6 +895,7 @@ function signature(id) {
       p,
       [COL.test, COL.jobs, COL.first, COL.last],
     ),
+    ...whereItFails("signature_id = $sig", p),
     recentJobs(where, p),
   );
 }
@@ -750,6 +979,7 @@ function test(nodeid) {
         [COL.cause, COL.kind, COL.jobs, COL.last],
       ),
     ),
+    ...whereItFails("test = $test", p),
     recentJobs(where, p, { showTest: false }),
   );
 }

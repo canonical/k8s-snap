@@ -58,10 +58,36 @@ VENDOR = (
 # Views that flatten the store for people writing queries; the site's own
 # queries use them too, so a chart's "SQL" link opens something readable.
 EXPLORE_VIEWS = """
+-- The test matrix's dimensions, parsed out of the raw config: Ubuntu
+-- release (LXD images are ubuntu:22.04, Multipass ones jammy), Kubernetes
+-- track and risk from the snap channel (1.32-classic/edge).
+CREATE VIEW v_config AS
+SELECT config_id, os, NULLIF(arch, '') AS arch, channel, flavor,
+       NULLIF(substrate, '') AS substrate,
+       CASE WHEN os LIKE 'ubuntu:%' THEN substr(os, 8)
+            WHEN os = 'jammy' THEN '22.04'
+            WHEN os = 'noble' THEN '24.04'
+            ELSE NULLIF(os, '') END AS ubuntu,
+       CASE WHEN channel = '' THEN NULL
+            ELSE replace(replace(substr(channel, 1, instr(channel || '/', '/') - 1),
+                                 '-classic', ''), '-strict', '') END AS track,
+       CASE WHEN instr(channel, '/') > 0
+            THEN substr(channel, instr(channel, '/') + 1) END AS risk
+FROM configs;
+
+-- Which matrix configs ran tests in which run: the denominator for "where
+-- could this have failed", since only failed jobs are stored.
+CREATE VIEW v_exposure AS
+SELECT rtc.run_id, rtc.attempt, r.completed_at, c.*
+FROM run_tests_collected rtc
+JOIN runs r ON r.run_id = rtc.run_id AND r.attempt = rtc.attempt
+JOIN v_config c ON c.config_id = rtc.config_id;
+
 CREATE VIEW v_failures AS
 SELECT j.job_id, j.run_id, j.attempt, r.completed_at,
        date(r.completed_at) AS day, w.name AS workflow, r.event,
        cfg.os, cfg.arch, cfg.channel, cfg.flavor, cfg.substrate,
+       cfg.ubuntu, cfg.track, cfg.risk,
        NULLIF(t.nodeid, '') AS test, j.job_name, j.html_url,
        j.failed_step_name, j.signature_id,
        v.failure_class, v.subclass, v.classified_by,
@@ -74,7 +100,7 @@ SELECT j.job_id, j.run_id, j.attempt, r.completed_at,
 FROM jobs j
 JOIN runs r ON r.run_id = j.run_id AND r.attempt = j.attempt
 JOIN workflows w ON w.workflow_id = r.workflow_id
-JOIN configs cfg ON cfg.config_id = j.config_id
+JOIN v_config cfg ON cfg.config_id = j.config_id
 LEFT JOIN tests t ON t.test_id = j.test_id
 JOIN v_job_class v ON v.job_id = j.job_id;
 

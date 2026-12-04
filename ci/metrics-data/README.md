@@ -49,9 +49,17 @@ python ci/k8s-ci.py metrics rollup | less
 cause, test and signature, an outage heatmap, how the classifier is doing,
 the CI issues, and a SQL page. There is no server. The page loads
 `explore.db`, a copy of the store with flattening views (`v_failures`,
-`v_runs`, `v_issues`), the rule pack (`rules`) and one-line summaries
+`v_runs`, `v_issues`, and `v_config`/`v_exposure` for the matrix), the rule pack (`rules`) and one-line summaries
 (`signature_headlines`), into the browser with sql.js, and every chart is a
 query whose SQL is one click away. The same file opens in Datasette Lite.
+
+Every cause, signature and test page has a "Where it fails" section that
+compares the failures with where the tests ran: per Ubuntu release,
+Kubernetes track, channel risk, architecture and substrate, it shows the
+share of runs that failed among the runs that tested that value since the
+failure first appeared, and states findings such as "only 1.32–1.35" or
+"only amd64, never on arm64 in 16 runs". Only failed jobs are stored, so the
+denominator comes from the per-config test counts each run records.
 
 The `site` job in the workflow publishes it to GitHub Pages daily, or on
 dispatch with `publish_site`. It needs a one-time setup by a repository admin:
