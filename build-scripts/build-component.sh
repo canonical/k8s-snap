@@ -43,4 +43,9 @@ for patch in $(python3 "${DIR}/print-patches-for.py" "${COMPONENT_NAME}" "${GIT_
   git am "${patch}"
 done
 
+if [ "${COMPONENT_NAME}" = "k8sd" ]; then
+  sed -i 's/CiliumAgentImageTag = "1.19.4-ck1"/CiliumAgentImageTag = "bc67a0403a50d2f467927e1787b49d9a79f6e6c95c4ca643d9fd445fd001918b-amd64"/' pkg/k8sd/features/cilium/chart.go
+  grep -F 'bc67a0403a50d2f467927e1787b49d9a79f6e6c95c4ca643d9fd445fd001918b-amd64' pkg/k8sd/features/cilium/chart.go
+fi
+
 bash -xe "${COMPONENT_DIRECTORY}/build.sh" "${INSTALL_DIRECTORY}" "${GIT_TAG}"
