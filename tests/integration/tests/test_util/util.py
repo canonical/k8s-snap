@@ -750,10 +750,42 @@ def remove_k8s_snap(instance: harness.Instance, retries: int = 40):
     # ip netns delete cni-UUID3
     # Cannot remove namespace file "/run/netns/cni-UUID3": Device or resource busy
 
-    # LOG.info("Waiting for CNI network namespaces to go away...")
-    # stubbornly(retries=5, delay_s=5).on(instance).until(
-    #     lambda p: "cni-" not in p.stdout.decode()
-    # ).exec(["ip", "netns", "list"])
+    if config.FLAVOR == "classic":
+        LOG.info("Waiting for CNI network namespaces to go away...")
+        stubbornly(retries=5, delay_s=5).on(instance).until(
+            lambda p: "cni-" not in _decode_output(p.stdout)
+        ).exec(["ip", "netns", "list"])
+
+
+def is_k8s_snap_installed(instance: harness.Instance) -> bool:
+    """Return whether the k8s snap is installed on the instance."""
+    result = instance.exec(
+        ["snap", "list", config.SNAP_NAME],
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode == 0:
+        return True
+    stdout = _decode_output(result.stdout)
+    stderr = _decode_output(result.stderr)
+    if "no matching snaps" in f"{stdout}\n{stderr}".lower():
+        return False
+    raise subprocess.CalledProcessError(
+        result.returncode, result.args, output=stdout, stderr=stderr
+    )
+
+
+def get_instance_utc_timestamp(instance: harness.Instance) -> Optional[str]:
+    """Return the instance UTC timestamp formatted for journalctl --since."""
+    result = instance.exec(
+        ["date", "-u", "+%Y-%m-%d %H:%M:%S.%6N UTC"],
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return None
+    ts = _decode_output(result.stdout).strip()
+    return ts or None
 
 
 def wait_until_k8s_ready(
@@ -1949,13 +1981,15 @@ def check_snap_services_ready(
 
 
 def _get_enabled_services(instance: harness.Instance) -> List[str]:
-    """Return enabled k8s snap service names without the 'k8s.' prefix."""
-    result = instance.exec(["snap", "services", "k8s"], capture_output=True, text=True)
+    """Return enabled snap service names without the snap prefix."""
+    result = instance.exec(["snap", "services", config.SNAP_NAME], capture_output=True)
+    stdout = _decode_output(result.stdout)
+    prefix = f"{config.SNAP_NAME}."
     services = []
-    for line in result.stdout.strip().split("\n")[1:]:
+    for line in stdout.strip().split("\n")[1:]:
         parts = line.split()
         if len(parts) >= 3 and parts[1] == "enabled":
-            services.append(parts[0].replace("k8s.", "", 1))
+            services.append(parts[0].replace(prefix, "", 1))
     return services
 
 
@@ -1971,11 +2005,17 @@ def _get_service_restart_counts(
     counts = {}
     for service in services:
         result = instance.exec(
-            ["systemctl", "show", f"snap.k8s.{service}", "-p", "NRestarts"],
+            [
+                "systemctl",
+                "show",
+                f"snap.{config.SNAP_NAME}.{service}",
+                "-p",
+                "NRestarts",
+            ],
             capture_output=True,
-            text=True,
         )
-        counts[service] = int(result.stdout.strip().split("=")[1])
+        stdout = _decode_output(result.stdout)
+        counts[service] = int(stdout.strip().split("=")[1])
     return counts
 
 
@@ -2016,10 +2056,16 @@ def check_no_service_restarts_after_stabilization(
     doesn't fail the check - only ongoing restarts do."""
     if services is None:
         services = _get_enabled_services(instance)
+    if not services:
+        return
 
     previous = _get_service_restart_counts(instance, services)
-    for attempt in Retrying(stop=stop_after_attempt(retries), wait=wait_fixed(delay_s)):
+    for attempt in Retrying(
+        stop=stop_after_attempt(retries), wait=wait_fixed(0), reraise=True
+    ):
         with attempt:
+            # Sleep before sampling so attempt 1 observes an interval rather than comparing back-to-back.
+            time.sleep(delay_s)
             current = _get_service_restart_counts(instance, services)
             violations = [
                 (service, previous[service], current[service])
@@ -2034,13 +2080,54 @@ def check_no_service_restarts_after_stabilization(
             )
 
 
+def list_core_dumps(instance: harness.Instance) -> List[str]:
+    """Return core dump and crash file paths in the core dump directory."""
+    result = instance.exec(
+        [
+            "find",
+            config.CORE_DUMP_DIR,
+            "-maxdepth",
+            "1",
+            "-type",
+            "f",
+            "(",
+            "-name",
+            "core*",
+            "-o",
+            "-name",
+            "*.crash",
+            ")",
+        ],
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return []
+    stdout = _decode_output(result.stdout)
+    return [line.strip() for line in stdout.splitlines() if line.strip()]
+
+
+def check_no_core_dumps(
+    instance: harness.Instance,
+    ignore: Optional[Sequence[str]] = None,
+):
+    """Fail if unexpected core dumps or crash files exist in the core dump directory."""
+    ignored = set(ignore or ())
+    entries = [entry for entry in list_core_dumps(instance) if entry not in ignored]
+    if entries:
+        raise AssertionError(
+            f"Core dumps found in {config.CORE_DUMP_DIR} on {instance.id}: {entries}"
+        )
+
+
 def check_service_logs_for_panics(
     instance: harness.Instance,
     services: Optional[List[str]] = None,
     num_log_lines: int = 10000,
+    since: Optional[str] = None,
 ):
     """
-    Check that k8s snap service logs do not contain Go panic traces or segfaults.
+    Check that snap service logs do not contain Go panic traces or segfaults.
     Scans the last N lines of journalctl output for each service, looking for
     panic indicators and segmentation faults.
     """
@@ -2058,20 +2145,20 @@ def check_service_logs_for_panics(
 
     panics_found = {}
     for service in services:
-        result = instance.exec(
-            [
-                "journalctl",
-                "-n",
-                str(num_log_lines),
-                "-u",
-                f"snap.k8s.{service}",
-                "--no-pager",
-            ],
-            capture_output=True,
-            text=True,
-        )
+        cmd = [
+            "journalctl",
+            "-n",
+            str(num_log_lines),
+            "-u",
+            f"snap.{config.SNAP_NAME}.{service}",
+            "--no-pager",
+        ]
+        if since:
+            cmd.extend(["--since", since])
+        result = instance.exec(cmd, capture_output=True)
+        stdout = _decode_output(result.stdout)
         matching_lines = [
-            line.strip() for line in result.stdout.split("\n") if panic_re.search(line)
+            line.strip() for line in stdout.split("\n") if panic_re.search(line)
         ]
         if matching_lines:
             panics_found[service] = matching_lines
