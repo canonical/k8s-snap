@@ -44,7 +44,7 @@ _RESULT_KEY_FIELDS = (
     "arch",
     "channel",
     "artifact",
-    "flavor",
+    "variant",
     "substrate",
     "test",
 )

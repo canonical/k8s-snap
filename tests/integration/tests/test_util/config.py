@@ -42,8 +42,8 @@ REGISTRY_URL = (
 # REGISTRY_VERSION is the version of registry to use.
 REGISTRY_VERSION = os.getenv("REGISTRY_VERSION") or "v2.8.3"
 
-# FLAVOR is the flavor of the snap to use.
-FLAVOR = os.getenv("TEST_FLAVOR") or "classic"
+# VARIANT is the variant of the snap to use.
+VARIANT = os.getenv("TEST_VARIANT") or "classic"
 
 # SNAP is the absolute path to the snap against which we run the integration tests.
 SNAP = os.getenv("TEST_SNAP")
@@ -51,9 +51,21 @@ SNAP = os.getenv("TEST_SNAP")
 # SNAP_NAME is the name of the snap under test.
 SNAP_NAME = os.getenv("TEST_SNAP_NAME") or "k8s"
 
+# SNAPD_SNAP is a local snapd snap file to install (unasserted) before the snap under test.
+SNAPD_SNAP = os.getenv("TEST_SNAPD_SNAP") or ""
+
+# SNAPD_CHANNEL installs snapd from this channel before the snap under test, if set.
+SNAPD_CHANNEL = os.getenv("TEST_SNAPD_CHANNEL") or ""
+
 # SUBSTRATE is the substrate to use for running the integration tests.
 # One of 'lxd' (default), 'juju', 'multipass', or 'bare_metal'.
 SUBSTRATE = os.getenv("TEST_SUBSTRATE") or "lxd"
+
+# UBUNTU_CORE is set when the test nodes run Ubuntu Core, i.e. Multipass VMs
+# launched from a Core image such as `core:core24`.
+UBUNTU_CORE = SUBSTRATE == "multipass" and (
+    os.getenv("TEST_MULTIPASS_IMAGE") or ""
+).startswith("core")
 
 # BARE_METAL_SSH_HOST is the hostname or IP of the target machine
 # when using the 'bare_metal' substrate.
@@ -76,7 +88,10 @@ SKIP_CLEANUP = (os.getenv("TEST_SKIP_CLEANUP") or "") == "1"
 
 # Note that when using containers, this will override the host configuration.
 CORE_DUMP_PATTERN = (os.getenv("TEST_CORE_DUMP_PATTERN")) or r"core-%e.%p.%h"
-CORE_DUMP_DIR = (os.getenv("TEST_CORE_DUMP_DIR")) or "/var/crash"
+# /var/crash does not exist and cannot be created on the read-only Ubuntu Core rootfs.
+CORE_DUMP_DIR = (os.getenv("TEST_CORE_DUMP_DIR")) or (
+    "/var/lib/systemd/coredump" if UBUNTU_CORE else "/var/crash"
+)
 
 # INSPECTION_REPORTS_DIR is the directory where inspection reports are stored.
 # If empty, no reports are generated.
@@ -197,7 +212,7 @@ JUJU_MACHINES = os.getenv("TEST_JUJU_MACHINES") or ""
 
 # A list of space-separated channels for which the upgrade tests should be run in sequential order.
 # First entry is the bootstrap channel. Afterwards, upgrades are done in order.
-# Alternatively, use 'recent <num> <flavour>' to get the latest <num> channels for <flavour>.
+# Alternatively, use 'recent <num> <variant>' to get the latest <num> channels for <variant>.
 # If a channel includes an '@' symbol, the part after '@' is treated as the snap revision
 VERSION_UPGRADE_CHANNELS = (
     os.environ.get("TEST_VERSION_UPGRADE_CHANNELS", "").strip().split()

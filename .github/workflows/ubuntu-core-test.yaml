@@ -1,0 +1,78 @@
+name: Ubuntu Core
+
+# Runs the integration tests against the strict snap on Ubuntu Core 24 VMs.
+# Kept out of lint_and_integration.yaml so classic test runs are unaffected.
+# Pull requests opt in with the "ubuntu-core" label.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 2 * * *"
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-snapd:
+    name: Build snapd with stacking rules
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ubuntu-core')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checking out repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # Temporary until a snapd release has canonical/snapd#17730 and #18101.
+      - name: Build snapd
+        run: .github/scripts/build-patched-snapd.sh --out "$RUNNER_TEMP/snapd.snap"
+      - name: Upload snapd
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: snapd
+          path: ${{ runner.temp }}/snapd.snap
+
+  build-snap:
+    name: Build k8s-snap strict amd64
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ubuntu-core')
+    uses: $/.github/workflows/build-snap.yaml
+    with:
+      arch: amd64
+      variant: strict
+
+  test:
+    name: Integration (${{ matrix.name }})
+    needs: [build-snap, build-snapd]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Ubuntu Core 24
+            os: core:core24
+            substrate: multipass
+            # Core has no apt or curl to run the registry mirror, and the multipass
+            # snap cannot read the snaps that preloading stages in the host's /tmp.
+            env: "TEST_USE_LOCAL_MIRROR=0,TEST_PRELOAD_SNAPS=0"
+          - name: Ubuntu 24.04 strict
+            os: ubuntu:24.04
+            substrate: lxd
+            env: ""
+    uses: $/.github/workflows/e2e-tests.yaml
+    with:
+      arch: amd64
+      os: ${{ matrix.os }}
+      substrate: ${{ matrix.substrate }}
+      test-tags: pull_request
+      variant: strict
+      artifact: ${{ needs.build-snap.outputs.snap-artifact }}
+      snapd-artifact: snapd
+      # Collect the tests from the ref the snap was built from, not main.
+      test-collection-repo: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+      test-collection-branch: ${{ github.head_ref || github.ref_name }}
+      extra-test-env: ${{ matrix.env }}
+      parallel: true
