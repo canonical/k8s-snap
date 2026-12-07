@@ -23,7 +23,8 @@ Patches are organized into version-tagged subdirectories:
 
 ```
 patches/default/      fallback when version is not semver and no version dir matches (optional)
-patches/v1.34.0/      applied for v1.34.x and newer
+patches/v1.34.0/      applied for v1.34.x through v1.37.x
+patches/v1.38.0/      applied for v1.38.x and newer
 ```
 
 Resolution algorithm: find the most recent directory whose version is `<=` the build version.
