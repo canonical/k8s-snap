@@ -139,9 +139,12 @@ build context on each other beats an alphabetical pass:
    `/var/snap/k8s/common/args`: one file per service holding its startup
    flags (`args/kube-apiserver`, `args/kubelet`, `args/etcd`,
    `args/kube-scheduler`, `args/kube-controller-manager`, and so on), plus
-   `args/conf.d/` for extra files uploaded at bootstrap/join time. A
-   service crash-looping from a bad flag shows up here, not in its
-   journal.
+   `args/conf.d/` for extra files uploaded at bootstrap/join time. Most
+   kubelet settings (`clusterDNS`, `clusterDomain`, `registerWithTaints`,
+   authentication, TLS, eviction) live in the KubeletConfiguration file
+   `args/kubelet-config.yaml` that `args/kubelet` loads with `--config`; a
+   flag in `args/kubelet` overrides the same setting there. A service
+   crash-looping from a bad flag shows up here, not in its journal.
 
 6. **Datastore and cluster membership.** `k8s.k8sd/k8sd-cluster.yaml` and
    `k8s.k8sd/k8sd-info.yaml` are raw copies of k8sd's own database state
