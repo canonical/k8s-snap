@@ -606,19 +606,22 @@ start with `PASS`.
 
 **Comments:**
 
-> The k8s-snap does not pass a `--config` command line argument to the Kubelet
-> service, but does explicitly pass `--read-only-port=0` as a command line
-> argument.
+> The k8s-snap sets `readOnlyPort: 0` in the KubeletConfiguration file passed
+> to the Kubelet service with the `--config` command line argument:
 >
-> The command line arguments of Kubelet in the k8s-snap are defined in the
-> following file:
+>     /var/snap/k8s/common/args/kubelet-config.yaml
+>
+> Command line arguments of Kubelet, which override the KubeletConfiguration
+> file, are defined in the following file:
 >
 >     /var/snap/k8s/common/args/kubelet
 >
 
 **Remediation**
 
-Set the argument `--read-only-port` for service `kubelet` as appropriate in
+Set the field `readOnlyPort` for service `kubelet` as appropriate in
+`/var/snap/k8s/common/args/kubelet-config.yaml`, and make sure the argument
+`--read-only-port` is not set to a different value in
 `/var/snap/k8s/common/args/kubelet`.
 
 Set to: `0`
@@ -630,12 +633,14 @@ Restart the `kubelet` service:
 **Auditing (as root)**
 
 The argument `--read-only-port` for service `kubelet` is set as
-appropriate in the service's argument file `/var/snap/k8s/common/args/kubelet`.
+appropriate in the service's argument file `/var/snap/k8s/common/args/kubelet`,
+or, if the argument is not set, the field `readOnlyPort` is set as appropriate
+in `/var/snap/k8s/common/args/kubelet-config.yaml`.
 
-Note: This finding allows for this argument to be UNSET as well.
+Note: This finding allows for this setting to be UNSET as well.
 
 ```bash
-grep -E -q  '\-\-read-only-port=(0)' '/var/snap/k8s/common/args/kubelet' || echo UNSET
+if grep -E -q '\-\-read-only-port=' '/var/snap/k8s/common/args/kubelet'; then grep -E -q '\-\-read-only-port="?0"?$' '/var/snap/k8s/common/args/kubelet'; else grep -E -q '^readOnlyPort: 0$' '/var/snap/k8s/common/args/kubelet-config.yaml' || echo UNSET; fi
 test $? -eq 0 && echo PASS || echo FAIL
 ```
 
@@ -839,22 +844,26 @@ disabled
 
 **Comments:**
 
-> The k8s-snap does not pass a `--config` command line argument to the Kubelet
-> service, but does explicitly pass `--anonymous-auth=0` as a command line
-> argument.
+> The k8s-snap sets `authentication.anonymous.enabled: false` in the
+> KubeletConfiguration file passed to the Kubelet service with the `--config`
+> command line argument:
 >
-> The command line arguments of Kubelet in the k8s-snap are defined in the
-> following file:
+>     /var/snap/k8s/common/args/kubelet-config.yaml
+>
+> Command line arguments of Kubelet, which override the KubeletConfiguration
+> file, are defined in the following file:
 >
 >     /var/snap/k8s/common/args/kubelet
 >
 
 **Remediation**
 
-Set the argument `--anonymous-auth` for service `kubelet` as appropriate
-in `/var/snap/k8s/common/args/kubelet`.
+Set the field `authentication.anonymous.enabled` for service `kubelet` as
+appropriate in `/var/snap/k8s/common/args/kubelet-config.yaml`, and make sure
+the argument `--anonymous-auth` is not set to `true` in
+`/var/snap/k8s/common/args/kubelet`.
 
-Set to one of: `false`, `0`
+Set to: `false`
 
 Restart the `kubelet` service:
 
@@ -863,10 +872,12 @@ Restart the `kubelet` service:
 **Auditing (as root)**
 
 The argument `--anonymous-auth` for service `kubelet` is set as
-appropriate in the service's argument file `/var/snap/k8s/common/args/kubelet`.
+appropriate in the service's argument file `/var/snap/k8s/common/args/kubelet`,
+or, if the argument is not set, the field `authentication.anonymous.enabled` is
+set as appropriate in `/var/snap/k8s/common/args/kubelet-config.yaml`.
 
 ```bash
-grep -E -q  '\-\-anonymous-auth=(false|0)' '/var/snap/k8s/common/args/kubelet'
+if grep -E -q '\-\-anonymous-auth=' '/var/snap/k8s/common/args/kubelet'; then grep -E -q '\-\-anonymous-auth="?(false|0)"?$' '/var/snap/k8s/common/args/kubelet'; else grep -E -A1 '^\s+anonymous:' '/var/snap/k8s/common/args/kubelet-config.yaml' | grep -E -q '^\s+enabled: false$'; fi
 test $? -eq 0 && echo PASS || echo FAIL
 ```
 
@@ -893,20 +904,23 @@ start with `PASS`.
 
 **Comments:**
 
-> The k8s-snap does not pass a `--config` command line argument to the Kubelet
-> service, but does explicitly pass `--authorization-mode=Webhook` as a command
-> line argument.
+> The k8s-snap sets `authorization.mode: Webhook` in the KubeletConfiguration
+> file passed to the Kubelet service with the `--config` command line argument:
 >
-> The command line arguments of Kubelet in the k8s-snap are defined in the
-> following file:
+>     /var/snap/k8s/common/args/kubelet-config.yaml
+>
+> Command line arguments of Kubelet, which override the KubeletConfiguration
+> file, are defined in the following file:
 >
 >     /var/snap/k8s/common/args/kubelet
 >
 
 **Remediation**
 
-Edit `/var/snap/k8s/common/args/kubelet` in order to set the argument
-`--authorization-mode` for service `kubelet` as appropriate.
+Edit `/var/snap/k8s/common/args/kubelet-config.yaml` in order to set the field
+`authorization.mode` for service `kubelet` as appropriate, and make sure the
+argument `--authorization-mode` is not set to a different value in
+`/var/snap/k8s/common/args/kubelet`.
 
 Set to: `Webhook`
 
@@ -917,19 +931,19 @@ Restart the `kubelet` service:
 **Auditing (as root)**
 
 The argument `--authorization-mode` for service `kubelet` is set as
-appropriate in the service's argument file `/var/snap/k8s/common/args/kubelet`.
+appropriate in the service's argument file `/var/snap/k8s/common/args/kubelet`,
+or, if the argument is not set, the field `authorization.mode` is set as
+appropriate in `/var/snap/k8s/common/args/kubelet-config.yaml`.
 
-Note: This finding allows for this argument to be UNSET as well.
+Note: This finding allows for this setting to be UNSET as well.
 
 ```bash
-grep -E -q  '\-\-authorization-mode=(Webhook)' '/var/snap/k8s/common/args/kubelet' || echo UNSET
+if grep -E -q '\-\-authorization-mode=' '/var/snap/k8s/common/args/kubelet'; then grep -E -q '\-\-authorization-mode="?Webhook"?$' '/var/snap/k8s/common/args/kubelet'; elif grep -E -q '^\s+mode:' '/var/snap/k8s/common/args/kubelet-config.yaml'; then grep -E -q '^\s+mode: Webhook$' '/var/snap/k8s/common/args/kubelet-config.yaml'; else echo UNSET; fi
 test $? -eq 0 && echo PASS || echo FAIL
 ```
 
 In the default configuration of the `k8s-snap`, resulting output lines will
-start with `UNSET`.
-
-The final line of the output will be `PASS`.
+start with `PASS`.
 
 ### [V-242395]
 
@@ -1025,8 +1039,10 @@ snap install kubectl --classic
 > The finding refers to checking the 'staticPodPath' in kubectl's `--config`
 > file is not set.
 >
-> The k8s-snap does not pass a `--config` command line argument to the Kubelet
-> service, nor does it pass `--pod-manifest-path` as a command line argument.
+> The k8s-snap passes the KubeletConfiguration file
+> `/var/snap/k8s/common/args/kubelet-config.yaml` to the Kubelet service with
+> the `--config` command line argument. It does not set `staticPodPath` in that
+> file, nor does it pass `--pod-manifest-path` as a command line argument.
 >
 > The command line arguments of Kubelet in the k8s-snap are defined in the
 > following file:
@@ -1037,7 +1053,8 @@ snap install kubectl --classic
 **Remediation**
 
 Edit `/var/snap/k8s/common/args/kubelet` in order to set the argument
-`--pod-manifest-path` for service `kubelet` as appropriate.
+`--pod-manifest-path` for service `kubelet` as appropriate, and remove the
+field `staticPodPath` from `/var/snap/k8s/common/args/kubelet-config.yaml`.
 
 Do NOT set to any value.
 
@@ -1048,12 +1065,14 @@ Restart the `kubelet` service :
 **Auditing (as root)**
 
 The argument `--pod-manifest-path` for service `kubelet` is set as
-appropriate in the service's argument file `/var/snap/k8s/common/args/kubelet`.
+appropriate in the service's argument file `/var/snap/k8s/common/args/kubelet`,
+and the field `staticPodPath` is not set in
+`/var/snap/k8s/common/args/kubelet-config.yaml`.
 
 Note: This finding allows for this argument to be UNSET as well.
 
 ```bash
-grep -E -qvz '\-\-pod-manifest-path=(.*)' '/var/snap/k8s/common/args/kubelet' && echo UNSET
+grep -E -qvz '\-\-pod-manifest-path=(.*)' '/var/snap/k8s/common/args/kubelet' && ! grep -E -q '^staticPodPath:' '/var/snap/k8s/common/args/kubelet-config.yaml' && echo UNSET
 test $? -eq 0 && echo PASS || echo FAIL
 ```
 
@@ -1204,28 +1223,31 @@ start with `PASS`.
 
 > This finding relates to the ownership of Kubelet's `--config` file.
 >
-> The k8s-snap does not pass a `--config` command line argument to the Kubelet
-> service.
+> The k8s-snap passes the following KubeletConfiguration file to the Kubelet
+> service with the `--config` command line argument:
+>
+>     /var/snap/k8s/common/args/kubelet-config.yaml
 >
 > The command line arguments of Kubelet in the k8s-snap are defined in the
 > following file:
 >
 >     /var/snap/k8s/common/args/kubelet
 >
-> The Auditing section will advise on how to check the ownership of said file.
+> The Auditing section will advise on how to check the ownership of said files.
 >
 
 **Remediation for Step 1**
 
 Ensure all of the following paths have correct ownership by running:
 
-    chown -R 0:0 /var/snap/k8s/common/args/kubelet
+    chown -R 0:0 /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet
 
 **Auditing (as root) for Step 1**
 
 All files exist and have the correct ownership.
 
 ```bash
+stat -c %u:%g '/var/snap/k8s/common/args/kubelet-config.yaml' | grep -q 0:0 && echo PASS /var/snap/k8s/common/args/kubelet-config.yaml: 0:0 || echo FAIL /var/snap/k8s/common/args/kubelet-config.yaml: 0:0
 stat -c %u:%g '/var/snap/k8s/common/args/kubelet' | grep -q 0:0 && echo PASS /var/snap/k8s/common/args/kubelet: 0:0 || echo FAIL /var/snap/k8s/common/args/kubelet: 0:0
 ```
 
@@ -1236,8 +1258,8 @@ start with `PASS`.
 
 **Comments:**
 
-> This check is defined to ensure that Kubelet is not passed a `--config` file
-> argument in the k8s-snap.
+> This check is defined to ensure that Kubelet is passed the KubeletConfiguration
+> file audited in Step 1 as its `--config` file argument in the k8s-snap.
 >
 
 **Remediation for Step 2**
@@ -1245,7 +1267,7 @@ start with `PASS`.
 Edit `/var/snap/k8s/common/args/kubelet` in order to set the argument
 `--config` for service `kubelet` as appropriate.
 
-Do NOT set to any value.
+Set to: `/var/snap/k8s/common/args/kubelet-config.yaml`
 
 Restart the `kubelet` service:
 
@@ -1256,17 +1278,13 @@ Restart the `kubelet` service:
 The argument `--config` for service `kubelet` is set as appropriate
 in the service's argument file `/var/snap/k8s/common/args/kubelet`.
 
-Note: This finding allows for this argument to be UNSET as well.
-
 ```bash
-grep -E -qvz '\-\-config=(.*)' '/var/snap/k8s/common/args/kubelet' && echo UNSET
+grep -E -q '\-\-config="?/var/snap/k8s/common/args/kubelet-config\.yaml"?$' '/var/snap/k8s/common/args/kubelet'
 test $? -eq 0 && echo PASS || echo FAIL
 ```
 
 In the default configuration of the `k8s-snap`, resulting output lines will
-start with `UNSET`.
-
-The final line of the output will be `PASS`.
+start with `PASS`.
 
 ### [V-242407]
 
@@ -1290,8 +1308,10 @@ permissions set to 644 or more restrictive
 
 > This finding relates to the permissions on Kubelet's `--config` file.
 >
-> The k8s-snap does not pass a `--config` command line argument to the Kubelet
-> service.
+> The k8s-snap passes the following KubeletConfiguration file to the Kubelet
+> service with the `--config` command line argument:
+>
+>     /var/snap/k8s/common/args/kubelet-config.yaml
 >
 > The command line arguments of Kubelet in the k8s-snap are defined in the
 > following file:
@@ -1299,20 +1319,21 @@ permissions set to 644 or more restrictive
 >     /var/snap/k8s/common/args/kubelet
 >
 > The Auditing section will advise on how to check the permissions of said
-> file.
+> files.
 >
 
 **Remediation for Step 1**
 
 Ensure all of the following paths have correct permissions by running:
 
-    chmod -R 644 /var/snap/k8s/common/args/kubelet
+    chmod -R 600 /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet
 
 **Auditing (as root) for Step 1**
 
 All required files have permissions '644' (or stricter):
 
 ```bash
+stat -c %a '/var/snap/k8s/common/args/kubelet-config.yaml' | grep -q 600 && echo PASS /var/snap/k8s/common/args/kubelet-config.yaml: 600 || echo FAIL /var/snap/k8s/common/args/kubelet-config.yaml: 600
 stat -c %a '/var/snap/k8s/common/args/kubelet' | grep -q 600 && echo PASS /var/snap/k8s/common/args/kubelet: 600 || echo FAIL /var/snap/k8s/common/args/kubelet: 600
 ```
 
@@ -1323,8 +1344,8 @@ start with `PASS`.
 
 **Comments:**
 
-> This check is defined to ensure that Kubelet is not passed a `--config` file
-> argument in the k8s-snap.
+> This check is defined to ensure that Kubelet is passed the KubeletConfiguration
+> file audited in Step 1 as its `--config` file argument in the k8s-snap.
 >
 
 **Remediation for Step 2**
@@ -1332,7 +1353,7 @@ start with `PASS`.
 Edit `/var/snap/k8s/common/args/kubelet` in order to set the argument
 `--config` for service `kubelet` as appropriate.
 
-Do NOT set to any value.
+Set to: `/var/snap/k8s/common/args/kubelet-config.yaml`
 
 Restart the `kubelet` service:
 
@@ -1345,17 +1366,13 @@ sudo systemctl restart snap.k8s.kubelet
 The argument `--config` for service `kubelet` is set as appropriate
 in the service's argument file `/var/snap/k8s/common/args/kubelet`.
 
-Note: This finding allows for this argument to be UNSET as well.
-
 ```bash
-grep -E -qvz '\-\-config=(.*)' '/var/snap/k8s/common/args/kubelet' && echo UNSET
+grep -E -q '\-\-config="?/var/snap/k8s/common/args/kubelet-config\.yaml"?$' '/var/snap/k8s/common/args/kubelet'
 test $? -eq 0 && echo PASS || echo FAIL
 ```
 
 In the default configuration of the `k8s-snap`, resulting output lines will
-start with `UNSET`.
-
-The final line of the output will be `PASS`.
+start with `PASS`.
 
 ### [V-242408]
 
@@ -1603,19 +1620,23 @@ start with `PASS`.
 
 **Comments:**
 
-> The k8s-snap does not pass a `--config` command line argument to the Kubelet
-> service, but does explicitly pass the `--client-ca-file` argument as a
-> command line argument.
+> The k8s-snap sets `authentication.x509.clientCAFile` in the
+> KubeletConfiguration file passed to the Kubelet service with the `--config`
+> command line argument:
 >
-> The command line arguments of Kubelet in the k8s-snap are defined in the
-> following file:
+>     /var/snap/k8s/common/args/kubelet-config.yaml
+>
+> Command line arguments of Kubelet, which override the KubeletConfiguration
+> file, are defined in the following file:
 >
 >     /var/snap/k8s/common/args/kubelet
 >
 
 **Remediation**
 
-Set the argument `--client-ca-file` for service `kubelet` as appropriate in
+Set the field `authentication.x509.clientCAFile` for service `kubelet` as
+appropriate in `/var/snap/k8s/common/args/kubelet-config.yaml`, and make sure
+the argument `--client-ca-file` is not set to a different value in
 `/var/snap/k8s/common/args/kubelet`.
 
 Set to: `/etc/kubernetes/pki/client-ca\.crt`
@@ -1627,10 +1648,12 @@ Restart the `kubelet` service:
 **Auditing (as root)**
 
 The argument `--client-ca-file` for service `kubelet` is set as
-appropriate in the service's argument file `/var/snap/k8s/common/args/kubelet`.
+appropriate in the service's argument file `/var/snap/k8s/common/args/kubelet`,
+or, if the argument is not set, the field `authentication.x509.clientCAFile` is
+set as appropriate in `/var/snap/k8s/common/args/kubelet-config.yaml`.
 
 ```bash
-grep -E -q  '\-\-client-ca-file=(/etc/kubernetes/pki/client-ca\.crt)' '/var/snap/k8s/common/args/kubelet'
+if grep -E -q '\-\-client-ca-file=' '/var/snap/k8s/common/args/kubelet'; then grep -E -q '\-\-client-ca-file="?/etc/kubernetes/pki/client-ca\.crt"?$' '/var/snap/k8s/common/args/kubelet'; else grep -E -q '^\s+clientCAFile: /etc/kubernetes/pki/client-ca\.crt$' '/var/snap/k8s/common/args/kubelet-config.yaml'; fi
 test $? -eq 0 && echo PASS || echo FAIL
 ```
 
@@ -1886,21 +1909,24 @@ authentication to secure service
 
 **Comments:**
 
-> The k8s-snap does not pass a `--config` command line argument to the Kubelet
-> service, but does explicitly pass
-> `--tls-private-key-file=/etc/kubernetes/pki/kubelet.key` as a command line
-> argument.
+> The k8s-snap sets `tlsPrivateKeyFile: /etc/kubernetes/pki/kubelet.key` in
+> the KubeletConfiguration file passed to the Kubelet service with the
+> `--config` command line argument:
 >
-> The command line arguments of Kubelet in the k8s-snap are defined in the
-> following file:
+>     /var/snap/k8s/common/args/kubelet-config.yaml
+>
+> Command line arguments of Kubelet, which override the KubeletConfiguration
+> file, are defined in the following file:
 >
 >     /var/snap/k8s/common/args/kubelet
 >
 
 **Remediation**
 
-Set the argument `--tls-private-key-file` for service `kubelet` as appropriate
-in `/var/snap/k8s/common/args/kubelet`.
+Set the field `tlsPrivateKeyFile` for service `kubelet` as appropriate in
+`/var/snap/k8s/common/args/kubelet-config.yaml`, and make sure the argument
+`--tls-private-key-file` is not set to a different value in
+`/var/snap/k8s/common/args/kubelet`.
 
 Set to: `/etc/kubernetes/pki/kubelet\.key`
 
@@ -1912,10 +1938,12 @@ Restart the `kubelet` service:
 
 The argument `--tls-private-key-file` for service `kubelet` is set
 as appropriate in the service's argument file
-`/var/snap/k8s/common/args/kubelet`.
+`/var/snap/k8s/common/args/kubelet`, or, if the argument is not set, the field
+`tlsPrivateKeyFile` is set as appropriate in
+`/var/snap/k8s/common/args/kubelet-config.yaml`.
 
 ```bash
-grep -E -q  '\-\-tls-private-key-file=(/etc/kubernetes/pki/kubelet\.key)' '/var/snap/k8s/common/args/kubelet'
+if grep -E -q '\-\-tls-private-key-file=' '/var/snap/k8s/common/args/kubelet'; then grep -E -q '\-\-tls-private-key-file="?/etc/kubernetes/pki/kubelet\.key"?$' '/var/snap/k8s/common/args/kubelet'; else grep -E -q '^tlsPrivateKeyFile: /etc/kubernetes/pki/kubelet\.key$' '/var/snap/k8s/common/args/kubelet-config.yaml'; fi
 test $? -eq 0 && echo PASS || echo FAIL
 ```
 
@@ -1950,20 +1978,24 @@ authentication to secure service
 
 **Comments:**
 
-> The k8s-snap does not pass a `--config` command line argument to the Kubelet
-> service, but does explicitly pass
-> `--tls-cert-file=/etc/kubernetes/pki/kubelet.crt` as a command line argument.
+> The k8s-snap sets `tlsCertFile: /etc/kubernetes/pki/kubelet.crt` in the
+> KubeletConfiguration file passed to the Kubelet service with the `--config`
+> command line argument:
 >
-> The command line arguments of Kubelet in the k8s-snap are defined in the
-> following file:
+>     /var/snap/k8s/common/args/kubelet-config.yaml
+>
+> Command line arguments of Kubelet, which override the KubeletConfiguration
+> file, are defined in the following file:
 >
 >     /var/snap/k8s/common/args/kubelet
 >
 
 **Remediation**
 
-Set the argument `--tls-cert-file` for service `kubelet` as appropriate
-in `/var/snap/k8s/common/args/kubelet`.
+Set the field `tlsCertFile` for service `kubelet` as appropriate in
+`/var/snap/k8s/common/args/kubelet-config.yaml`, and make sure the argument
+`--tls-cert-file` is not set to a different value in
+`/var/snap/k8s/common/args/kubelet`.
 
 Set to: `/etc/kubernetes/pki/kubelet\.crt`
 
@@ -1974,10 +2006,12 @@ Restart the `kubelet` service:
 **Auditing (as root)**
 
 The argument `--tls-cert-file` for service `kubelet` is set as
-appropriate in the service's argument file `/var/snap/k8s/common/args/kubelet`.
+appropriate in the service's argument file `/var/snap/k8s/common/args/kubelet`,
+or, if the argument is not set, the field `tlsCertFile` is set as appropriate
+in `/var/snap/k8s/common/args/kubelet-config.yaml`.
 
 ```bash
-grep -E -q  '\-\-tls-cert-file=(/etc/kubernetes/pki/kubelet\.crt)' '/var/snap/k8s/common/args/kubelet'
+if grep -E -q '\-\-tls-cert-file=' '/var/snap/k8s/common/args/kubelet'; then grep -E -q '\-\-tls-cert-file="?/etc/kubernetes/pki/kubelet\.crt"?$' '/var/snap/k8s/common/args/kubelet'; else grep -E -q '^tlsCertFile: /etc/kubernetes/pki/kubelet\.crt$' '/var/snap/k8s/common/args/kubelet-config.yaml'; fi
 test $? -eq 0 && echo PASS || echo FAIL
 ```
 
@@ -3053,13 +3087,15 @@ start with `PASS`.
 
 **Comments:**
 
-> This check was added to ensure the `--client-ca-file` is as expected.
+> This check was added to ensure the kubelet client CA file is as expected.
 >
 
 **Remediation for Step 2**
 
-Edit `/var/snap/k8s/common/args/kubelet` in order to set the argument
-`--client-ca-file` for service `kubelet` as appropriate.
+Edit `/var/snap/k8s/common/args/kubelet-config.yaml` in order to set the field
+`authentication.x509.clientCAFile` for service `kubelet` as appropriate, and
+make sure the argument `--client-ca-file` is not set to a different value in
+`/var/snap/k8s/common/args/kubelet`.
 
 Set to: `/etc/kubernetes/pki/client-ca\.crt`
 
@@ -3070,10 +3106,12 @@ Restart the `kubelet` service:
 **Auditing (as root) for Step 2**
 
 The argument `--client-ca-file` for service `kubelet` is set as
-appropriate in the service's argument file `/var/snap/k8s/common/args/kubelet`.
+appropriate in the service's argument file `/var/snap/k8s/common/args/kubelet`,
+or, if the argument is not set, the field `authentication.x509.clientCAFile` is
+set as appropriate in `/var/snap/k8s/common/args/kubelet-config.yaml`.
 
 ```bash
-grep -E -q  '\-\-client-ca-file=(/etc/kubernetes/pki/client-ca\.crt)' '/var/snap/k8s/common/args/kubelet'
+if grep -E -q '\-\-client-ca-file=' '/var/snap/k8s/common/args/kubelet'; then grep -E -q '\-\-client-ca-file="?/etc/kubernetes/pki/client-ca\.crt"?$' '/var/snap/k8s/common/args/kubelet'; else grep -E -q '^\s+clientCAFile: /etc/kubernetes/pki/client-ca\.crt$' '/var/snap/k8s/common/args/kubelet-config.yaml'; fi
 test $? -eq 0 && echo PASS || echo FAIL
 ```
 
@@ -3128,13 +3166,15 @@ start with `PASS`.
 
 **Comments:**
 
-> This check was added to ensure the `--client-ca-file` is as expected.
+> This check was added to ensure the kubelet client CA file is as expected.
 >
 
 **Remediation for Step 2**
 
-Edit `/var/snap/k8s/common/args/kubelet` in order to set the argument
-`--client-ca-file` for service `kubelet` as appropriate.
+Edit `/var/snap/k8s/common/args/kubelet-config.yaml` in order to set the field
+`authentication.x509.clientCAFile` for service `kubelet` as appropriate, and
+make sure the argument `--client-ca-file` is not set to a different value in
+`/var/snap/k8s/common/args/kubelet`.
 
 Set to: `/etc/kubernetes/pki/client-ca\.crt`
 
@@ -3145,10 +3185,12 @@ Restart the `kubelet` service:
 **Auditing (as root) for Step 2**
 
 The argument `--client-ca-file` for service `kubelet` is set as
-appropriate in the service's argument file `/var/snap/k8s/common/args/kubelet`.
+appropriate in the service's argument file `/var/snap/k8s/common/args/kubelet`,
+or, if the argument is not set, the field `authentication.x509.clientCAFile` is
+set as appropriate in `/var/snap/k8s/common/args/kubelet-config.yaml`.
 
 ```bash
-grep -E -q  '\-\-client-ca-file=(/etc/kubernetes/pki/client-ca\.crt)' '/var/snap/k8s/common/args/kubelet'
+if grep -E -q '\-\-client-ca-file=' '/var/snap/k8s/common/args/kubelet'; then grep -E -q '\-\-client-ca-file="?/etc/kubernetes/pki/client-ca\.crt"?$' '/var/snap/k8s/common/args/kubelet'; else grep -E -q '^\s+clientCAFile: /etc/kubernetes/pki/client-ca\.crt$' '/var/snap/k8s/common/args/kubelet-config.yaml'; fi
 test $? -eq 0 && echo PASS || echo FAIL
 ```
 
@@ -3375,8 +3417,10 @@ information system would be unaware of pod or container degradation.
 > This finding relates to the permissions on the `/var/lib/kubelet/config.yaml`
 > file.
 >
-> The k8s-snap does not pass a `--config` command line argument to the Kubelet
-> service.
+> The k8s-snap passes the following KubeletConfiguration file to the Kubelet
+> service with the `--config` command line argument instead:
+>
+>     /var/snap/k8s/common/args/kubelet-config.yaml
 >
 > The command line arguments of Kubelet in the k8s-snap are defined in the
 > following file:
@@ -3384,20 +3428,21 @@ information system would be unaware of pod or container degradation.
 >     /var/snap/k8s/common/args/kubelet
 >
 > The Auditing section will advise on how to check the permissions of said
-> file.
+> files.
 >
 
 **Remediation for Step 1**
 
 Ensure all of the following paths have correct permissions by running:
 
-    chmod -R 644 /var/snap/k8s/common/args/kubelet
+    chmod -R 600 /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet
 
 **Auditing (as root) for Step 1**
 
 All required files have permissions '644' (or stricter):
 
 ```bash
+stat -c %a '/var/snap/k8s/common/args/kubelet-config.yaml' | grep -q 600 && echo PASS /var/snap/k8s/common/args/kubelet-config.yaml: 600 || echo FAIL /var/snap/k8s/common/args/kubelet-config.yaml: 600
 stat -c %a '/var/snap/k8s/common/args/kubelet' | grep -q 600 && echo PASS /var/snap/k8s/common/args/kubelet: 600 || echo FAIL /var/snap/k8s/common/args/kubelet: 600
 ```
 
@@ -3408,8 +3453,8 @@ start with `PASS`.
 
 **Comments:**
 
-> This check is defined to ensure that Kubelet is not passed a `--config` file
-> argument in the k8s-snap.
+> This check is defined to ensure that Kubelet is passed the KubeletConfiguration
+> file audited in Step 1 as its `--config` file argument in the k8s-snap.
 >
 
 **Remediation for Step 2**
@@ -3417,7 +3462,7 @@ start with `PASS`.
 Set the argument `--config` for service `kubelet` as appropriate
 in `/var/snap/k8s/common/args/kubelet`.
 
-Do NOT set to any value.
+Set to: `/var/snap/k8s/common/args/kubelet-config.yaml`
 
 Restart the `kubelet` service:
 
@@ -3428,17 +3473,13 @@ Restart the `kubelet` service:
 The argument `--config` for service `kubelet` is set as appropriate
 in the service's argument file `/var/snap/k8s/common/args/kubelet`.
 
-Note: This finding allows for this argument to be UNSET as well.
-
 ```bash
-grep -E -qvz '\-\-config=(.*)' '/var/snap/k8s/common/args/kubelet' && echo UNSET
+grep -E -q '\-\-config="?/var/snap/k8s/common/args/kubelet-config\.yaml"?$' '/var/snap/k8s/common/args/kubelet'
 test $? -eq 0 && echo PASS || echo FAIL
 ```
 
 In the default configuration of the `k8s-snap`, resulting output lines will
-start with `UNSET`.
-
-The final line of the output will be `PASS`.
+start with `PASS`.
 
 ### [V-242457]
 
@@ -3461,8 +3502,11 @@ information system would be unaware of pod or container degradation.
 > This finding relates to the permissions on the `/var/lib/kubelet/config.yaml`
 > file in relation to it being used by `kubeadm`.
 >
-> The k8s-snap does not pass a `--config` command line argument to the Kubelet
-> service, nor does it ship with `kubeadm`.
+> The k8s-snap does not ship with `kubeadm`. It passes the following
+> KubeletConfiguration file to the Kubelet service with the `--config` command
+> line argument instead:
+>
+>     /var/snap/k8s/common/args/kubelet-config.yaml
 >
 > The command line arguments of Kubelet in the k8s-snap are defined in the
 > following file:
@@ -3470,19 +3514,20 @@ information system would be unaware of pod or container degradation.
 >     /var/snap/k8s/common/args/kubelet
 >
 > The Auditing section will advise on how to check the permissions of said
-> file.
+> files.
 >
 
 **Remediation for Step 1**
 
 Ensure all of the following paths have correct permissions by running:
-    chmod -R 644 /var/snap/k8s/common/args/kubelet
+    chmod -R 600 /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet
 
 **Auditing (as root) for Step 1**
 
 All required files have permissions '644' (or stricter):
 
 ```bash
+stat -c %a '/var/snap/k8s/common/args/kubelet-config.yaml' | grep -q 600 && echo PASS /var/snap/k8s/common/args/kubelet-config.yaml: 600 || echo FAIL /var/snap/k8s/common/args/kubelet-config.yaml: 600
 stat -c %a '/var/snap/k8s/common/args/kubelet' | grep -q 600 && echo PASS /var/snap/k8s/common/args/kubelet: 600 || echo FAIL /var/snap/k8s/common/args/kubelet: 600
 ```
 
@@ -3493,8 +3538,8 @@ start with `PASS`.
 
 **Comments:**
 
-> This check is defined to ensure that Kubelet is not passed a `--config` file
-> argument in the k8s-snap.
+> This check is defined to ensure that Kubelet is passed the KubeletConfiguration
+> file audited in Step 1 as its `--config` file argument in the k8s-snap.
 >
 
 **Remediation for Step 2**
@@ -3502,7 +3547,7 @@ start with `PASS`.
 Set the argument `--config` for service `kubelet` as appropriate
 in `/var/snap/k8s/common/args/kubelet`.
 
-Do NOT set to any value.
+Set to: `/var/snap/k8s/common/args/kubelet-config.yaml`
 
 Restart the `kubelet` service:
 
@@ -3513,17 +3558,13 @@ Restart the `kubelet` service:
 The argument `--config` for service `kubelet` is set as appropriate
 in the service's argument file `/var/snap/k8s/common/args/kubelet`.
 
-Note: This finding allows for this argument to be UNSET as well.
-
 ```bash
-grep -E -qvz '\-\-config=(.*)' '/var/snap/k8s/common/args/kubelet' && echo UNSET
+grep -E -q '\-\-config="?/var/snap/k8s/common/args/kubelet-config\.yaml"?$' '/var/snap/k8s/common/args/kubelet'
 test $? -eq 0 && echo PASS || echo FAIL
 ```
 
 In the default configuration of the `k8s-snap`, resulting output lines will
-start with `UNSET`.
-
-The final line of the output will be `PASS`.
+start with `PASS`.
 
 ### [V-242459]
 
@@ -4757,9 +4798,11 @@ must never be set to "0" and should be defined at "5m" (the default is 4hr).
 
 **Comments:**
 
-> The k8s-snap does not pass a `--config` command line argument to the Kubelet
-> service, nor does it explicitly pass `--streaming-connection-idle-timeout=5m`
-> as a command line argument.
+> The k8s-snap passes the KubeletConfiguration file
+> `/var/snap/k8s/common/args/kubelet-config.yaml` to the Kubelet service with
+> the `--config` command line argument, but neither sets
+> `streamingConnectionIdleTimeout` in it nor explicitly passes
+> `--streaming-connection-idle-timeout=5m` as a command line argument.
 >
 > The command line arguments of Kubelet in the k8s-snap are defined in the
 > following file:
