@@ -194,6 +194,7 @@ def test_version_downgrades_with_rollback(
         arch=cp.arch,
         ref=ref,
         min_release=config.VERSION_UPGRADE_MIN_RELEASE,
+        local_snap_version=util.get_local_snap_version(),
     )
     if len(channels) < 2:
         pytest.fail(

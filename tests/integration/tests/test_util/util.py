@@ -1305,7 +1305,7 @@ def _find_stable_track(major: int, minor: int, flavor: str) -> Optional[str]:
     return None
 
 
-def _get_local_snap_version(
+def get_local_snap_version(
     snap_path: Optional[str] = None,
 ) -> Optional[Tuple[int, int]]:
     """Determine the major and minor version of a local snap file."""
@@ -1398,7 +1398,7 @@ def _previous_track_from_branch(
             "Branch %s is non-standard, falling back to local snap or repository version",
             branch,
         )
-        maj_min = _get_local_snap_version(snap_path) or _get_repo_version()
+        maj_min = get_local_snap_version(snap_path) or _get_repo_version()
 
     if not maj_min:
         return None
