@@ -46,6 +46,11 @@ func (c *ClusterConfig) SetDefaults() {
 	if len(c.DNS.GetUpstreamNameservers()) == 0 {
 		c.DNS.UpstreamNameservers = utils.Pointer([]string{"/etc/resolv.conf"})
 	}
+	if c.DNS.GetEnabled() && c.Kubelet.GetClusterDNS() == "" {
+		if dnsIP, err := utils.DefaultDNSIP(c.Network.GetServiceCIDR()); err == nil && dnsIP != "" {
+			c.Kubelet.ClusterDNS = utils.Pointer(dnsIP)
+		}
+	}
 	// local storage
 	if c.LocalStorage.Enabled == nil {
 		c.LocalStorage.Enabled = utils.Pointer(false)
