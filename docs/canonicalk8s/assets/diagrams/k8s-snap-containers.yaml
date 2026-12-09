@@ -40,23 +40,28 @@ document:
       label:
         - Configures
         - runtime
-    - source: core_components
-      target: k8s_datastore
-      label: Stores state in
+    - source: k8s_datastore
+      target: core_components
+      start_arrow: true
+      label: Cluster state
     - source: core_components
       target: container_runtime
       label: Uses
-    - source: core_components
+    - source: k8s_datastore
       target: external_datastore
       label:
-        - Optional external
-        - state store
+        - May be
+        - replaced by
       style: dashed
+    - source: container_runtime
+      target: hosted_workloads
+      label: Runs
     - source: k8s_user
-      target: core_components
+      target: hosted_workloads
       label:
-        - Accesses hosted
-        - workloads
+        - Accesses via
+        - NodePort, Ingress,
+        - or load balancer
   root:
     id: page
     padding: 24
@@ -140,6 +145,13 @@ document:
         direction: horizontal
         align: top-left
         children:
+          - id: external_datastore
+            width: 208
+            sizing_w: fixed
+            heading: External datastore
+            label:
+              - External etcd or
+              - client datastore
           - id: connection_legend
             component: line-legend
             entries:
@@ -149,21 +161,25 @@ document:
               - id: optional_replacement
                 label: Optional replacement
                 style: dashed
-          - id: external_datastore
-            width: 192
-            sizing_w: fixed
-            heading: External datastore
-            label:
-              - External etcd or
-              - client datastore
-          - id: k8s_user
-            width: 240
-            sizing_w: fixed
-            heading: K8s user
-            icon: User.svg
-            label:
-              - Consumes hosted
-              - workloads
+          - id: workload_col
+            direction: vertical
+            align: top-left
+            children:
+              - id: hosted_workloads
+                width: 240
+                sizing_w: fixed
+                heading: Hosted workloads
+                label:
+                  - User applications
+                  - running in the cluster
+              - id: k8s_user
+                width: 240
+                sizing_w: fixed
+                heading: K8s user
+                icon: User.svg
+                label:
+                  - Consumes hosted
+                  - workloads
 layout:
   engine: v3
   engines: {}

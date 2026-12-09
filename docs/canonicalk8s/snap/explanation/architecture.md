@@ -62,7 +62,7 @@ datastore installation such as the use of an external `etcd`.
 Looking more closely at what is contained within the K8s snap itself:
 
 ```{figure} /assets/diagrams/k8s-snap-containers.svg
-   :alt: Inside the k8s snap, k8sd configures the Kubernetes core components and container runtime and stores its configuration in the Dqlite cluster datastore, while the core components keep state in etcd, which an external datastore can replace.
+   :alt: Inside the k8s snap, k8sd configures the Kubernetes core components and container runtime and stores its configuration in the Dqlite cluster datastore. Core components keep cluster state in etcd, which an external datastore can replace, and use containerd to run hosted workloads that K8s users access via NodePort, Ingress, or a load balancer.
 ```
 
 The `k8s` snap distribution includes the following:
