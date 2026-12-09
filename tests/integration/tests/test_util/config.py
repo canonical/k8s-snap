@@ -12,8 +12,10 @@ DEFAULT_WAIT_RETRIES = int(os.getenv("TEST_DEFAULT_WAIT_RETRIES") or 120)
 DEFAULT_WAIT_DELAY_S = int(os.getenv("TEST_DEFAULT_WAIT_DELAY_S") or 5)
 
 COMMON_ETC_DIR = "/var/snap/k8s/common/etc"
-# KUBELET_CONFIG_FILE is the KubeletConfiguration file k8sd writes for kubelet.
-KUBELET_CONFIG_FILE = "/var/snap/k8s/common/args/kubelet-config.yaml"
+# KUBELET_DYNAMIC_CONFIG_FILE is the kubelet drop-in where k8sd sets the cluster DNS and domain.
+KUBELET_DYNAMIC_CONFIG_FILE = (
+    "/var/snap/k8s/common/args/kubelet-config.d/10-k8sd-dynamic.conf"
+)
 MANIFESTS_DIR = DIR / ".." / ".." / "templates"
 CLOUD_INIT_DIR = MANIFESTS_DIR / "cloud-init"
 

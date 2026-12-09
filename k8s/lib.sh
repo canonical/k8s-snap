@@ -382,6 +382,21 @@ k8s::kubelet::sanitize_args() {
   fi
 }
 
+# Create the kubelet drop-in configuration directory passed with --config-dir, as kubelet fails to start without it
+# Example: 'k8s::kubelet::ensure_config_dir'
+k8s::kubelet::ensure_config_dir() {
+  local args_file="${SNAP_COMMON:-/var/snap/k8s/common}/args/kubelet"
+  if [ ! -f "$args_file" ]; then
+    return 0
+  fi
+
+  local config_dir
+  config_dir="$(sed -n -E 's/^[[:space:]]*--config-dir[=[:space:]]+"?([^"]*)"?[[:space:]]*$/\1/p' "$args_file" | tail -n 1)"
+  if [ -n "$config_dir" ]; then
+    mkdir -p -m 0700 "$config_dir"
+  fi
+}
+
 # Loads the kernel module names given as arguments
 # Example: 'k8s::util::load_kernel_modules mod1 mod2 mod3'
 k8s::util::load_kernel_modules() {

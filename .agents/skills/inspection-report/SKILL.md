@@ -140,10 +140,13 @@ build context on each other beats an alphabetical pass:
    flags (`args/kube-apiserver`, `args/kubelet`, `args/etcd`,
    `args/kube-scheduler`, `args/kube-controller-manager`, and so on), plus
    `args/conf.d/` for extra files uploaded at bootstrap/join time. Most
-   kubelet settings (`clusterDNS`, `clusterDomain`, `registerWithTaints`,
-   authentication, TLS, eviction) live in the KubeletConfiguration file
-   `args/kubelet-config.yaml` that `args/kubelet` loads with `--config`; a
-   flag in `args/kubelet` overrides the same setting there. A service
+   kubelet settings (authentication, TLS, eviction, `registerWithTaints`)
+   live in the k8sd-owned base file `args/kubelet-config.yaml` (`--config`),
+   overridden by the drop-ins in `args/kubelet-config.d/` (`--config-dir`):
+   k8sd's `10-k8sd-dynamic.conf` (`clusterDNS`, `clusterDomain`) and the
+   user's `90-user.conf`. Precedence, highest first: flags in `args/kubelet`,
+   `90-user.conf`, `10-k8sd-dynamic.conf`, base file. A drop-in without
+   `apiVersion`/`kind` or with invalid YAML stops kubelet from starting. A service
    crash-looping from a bad flag shows up here, not in its journal.
 
 6. **Datastore and cluster membership.** `k8s.k8sd/k8sd-cluster.yaml` and

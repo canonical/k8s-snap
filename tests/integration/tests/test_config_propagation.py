@@ -34,4 +34,4 @@ def test_config_propagation(instances: List[harness.Instance]):
         util.stubbornly(retries=5, delay_s=10).on(instance).until(
             lambda p: yaml.safe_load(p.stdout).get("clusterDomain")
             == "integration.local"
-        ).exec(["cat", config.KUBELET_CONFIG_FILE])
+        ).exec(["cat", config.KUBELET_DYNAMIC_CONFIG_FILE])

@@ -210,7 +210,7 @@ def test_dns_cluster_dns_propagates_to_late_joiners(
 
     util.wait_until_k8s_ready(initial_node, instances)
 
-    # Every node's kubelet configuration must end up with clusterDNS set to the
+    # Every node's dynamic kubelet configuration must end up with clusterDNS set to the
     # CoreDNS ClusterIP. Before the fix, the joining nodes'
     # NodeConfigurationController would miss the pre-existing ConfigMap's
     # initial state and this setting would never be written.
@@ -218,7 +218,7 @@ def test_dns_cluster_dns_propagates_to_late_joiners(
         LOG.info("Asserting clusterDNS on node %s", instance.id)
         util.stubbornly(retries=12, delay_s=5).on(instance).until(
             lambda p: yaml.safe_load(p.stdout).get("clusterDNS") == [coredns_ip]
-        ).exec(["cat", config.KUBELET_CONFIG_FILE])
+        ).exec(["cat", config.KUBELET_DYNAMIC_CONFIG_FILE])
 
     # End-to-end sanity: schedule a pod on the late-joined worker and verify
     # its /etc/resolv.conf points at the CoreDNS ClusterIP. This is the actual
