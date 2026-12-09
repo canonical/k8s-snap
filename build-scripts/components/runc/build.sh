@@ -17,6 +17,11 @@ mkdir -p "${INSTALL}"
 # Ensure `runc --version` prints the right commit hash from upstream
 export COMMIT="$(git describe --long --always "${VERSION}")"
 
+# runc is statically linked, and Go 1.25+ OpenSSL dlopens libcrypto
+export GOTOOLCHAIN=local
+export GOEXPERIMENT=nosystemcrypto
+export MS_GO_NOSYSTEMCRYPTO=1
+
 make BUILDTAGS="seccomp apparmor" EXTRA_LDFLAGS="-s -w" static
 cp runc "${INSTALL}/runc"
 
