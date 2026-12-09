@@ -17,6 +17,8 @@ REVISION=$(git rev-parse HEAD)
 
 sed -i "s,^VERSION.*$,VERSION=${VERSION}," Makefile
 sed -i "s,^REVISION.*$,REVISION=${REVISION}," Makefile
+# Link externally so LIEF patching does not corrupt Go's internal-linked ELF layout.
+sed -i '/^SHIM_GO_LDFLAGS/s,-extldflags "-static",,' Makefile
 
 export GOTOOLCHAIN=local
 export GOEXPERIMENT=opensslcrypto
@@ -24,6 +26,7 @@ export CGO_ENABLED=1
 export GO_BUILDTAGS="linux cgo ms_tls13kdf"
 export SHIM_CGO_ENABLED=1
 export SHIM_GO_BUILDTAGS="linux cgo ms_tls13kdf"
+export EXTRA_LDFLAGS="-linkmode=external"
 for bin in containerd ctr containerd-shim-runc-v2; do
   make "bin/${bin}"
   cp "bin/${bin}" "${INSTALL}/${bin}"
