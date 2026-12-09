@@ -30,6 +30,42 @@ func TestGetFirstIP(t *testing.T) {
 	}
 }
 
+func TestDefaultDNSIP(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		cidr    string
+		want    string
+		wantErr bool
+	}{
+		{name: "DefaultIPv4", cidr: "10.152.183.0/24", want: "10.152.183.10"},
+		{name: "LargeIPv4", cidr: "10.96.0.0/12", want: "10.96.0.10"},
+		{name: "SmallestIPv4WithStaticBand", cidr: "10.152.183.0/27", want: "10.152.183.10"},
+		{name: "SmallIPv4NoStaticBand28", cidr: "10.152.183.0/28", want: ""},
+		{name: "SmallIPv4NoStaticBand29", cidr: "10.152.183.0/29", want: ""},
+		{name: "NonZeroBaseIPv4", cidr: "10.152.183.32/27", want: "10.152.183.42"},
+		{name: "UnmaskedHostBitsIPv4", cidr: "10.152.183.16/27", want: "10.152.183.10"},
+		{name: "DefaultIPv6", cidr: "fd01::/108", want: "fd01::a"},
+		{name: "SmallestIPv6WithStaticBand", cidr: "fd01::/123", want: "fd01::a"},
+		{name: "SmallIPv6NoStaticBand124", cidr: "fd01::/124", want: ""},
+		{name: "NonZeroBaseIPv6", cidr: "fd01::20/123", want: "fd01::2a"},
+		{name: "DualStackIPv4First", cidr: "10.152.183.0/24,fd01::/108", want: "10.152.183.10"},
+		{name: "DualStackIPv6First", cidr: "fd01::/108,10.152.183.0/24", want: "fd01::a"},
+		{name: "Empty", cidr: "", wantErr: true},
+		{name: "InvalidCIDR", cidr: "not-a-cidr", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			got, err := utils.DefaultDNSIP(tc.cidr)
+			if tc.wantErr {
+				g.Expect(err).To(HaveOccurred())
+			} else {
+				g.Expect(err).ToNot(HaveOccurred())
+				g.Expect(got).To(Equal(tc.want))
+			}
+		})
+	}
+}
+
 func TestGetKubernetesServiceIPsFromServiceCIDRs(t *testing.T) {
 	// Test valid subnet cidr strings
 	t.Run("ValidCIDR", func(t *testing.T) {
