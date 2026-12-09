@@ -2351,16 +2351,18 @@ validate permissions set to 600
 **Remediation:**
 
 Run the following command (using the config file location
-identified in the Audit step)
+identified in the Audit step). The drop-in files in
+`/var/snap/k8s/common/args/kubelet-config.d/` override the configuration file
+and are covered as well.
 
 
-`chmod 600 /var/snap/k8s/common/args/kubelet-config.yaml`
+`chmod 600 /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet-config.d/*.conf`
 
 
 **Audit (as root):**
 
 ```
-/bin/sh -c "if test -e /var/snap/k8s/common/args/kubelet-config.yaml; then stat -c permissions=%a /var/snap/k8s/common/args/kubelet-config.yaml; fi"
+/bin/sh -c 'for f in /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet-config.d/*.conf; do if test -e "$f"; then stat -c permissions=%a "$f"; fi; done'
 ```
 
 **Expected output:**
@@ -2380,16 +2382,18 @@ validate file ownership is set to root:root
 **Remediation:**
 
 Run the following command (using the config file location
-identified in the Audit step)
+identified in the Audit step). The drop-in files in
+`/var/snap/k8s/common/args/kubelet-config.d/` override the configuration file
+and are covered as well.
 
 
-`chown root:root /var/snap/k8s/common/args/kubelet-config.yaml`
+`chown root:root /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet-config.d/*.conf`
 
 
 **Audit (as root):**
 
 ```
-/bin/sh -c "if test -e /var/snap/k8s/common/args/kubelet-config.yaml; then stat -c %U:%G /var/snap/k8s/common/args/kubelet-config.yaml; fi"
+/bin/sh -c 'for f in /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet-config.d/*.conf; do if test -e "$f"; then stat -c %U:%G "$f"; fi; done'
 ```
 
 **Expected output:**
@@ -2415,6 +2419,9 @@ the following field. Make sure the `--anonymous-auth` argument is not set to
 true in `/var/snap/k8s/common/args/kubelet`, as arguments override the
 configuration file.
 
+Drop-in files in `/var/snap/k8s/common/args/kubelet-config.d/` override
+the configuration file, so make sure they do not set a different value.
+
 ```
 authentication:
   anonymous:
@@ -2429,7 +2436,7 @@ Restart the kubelet service.
 **Audit (as root):**
 
 ```
-/bin/cat /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet
+/bin/sh -c "cat /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet-config.d/*.conf /var/snap/k8s/common/args/kubelet 2>/dev/null"
 ```
 
 **Expected output:**
@@ -2455,6 +2462,9 @@ the following field. Make sure the `--authorization-mode` argument is not set
 in `/var/snap/k8s/common/args/kubelet`, as arguments override the
 configuration file.
 
+Drop-in files in `/var/snap/k8s/common/args/kubelet-config.d/` override
+the configuration file, so make sure they do not set a different value.
+
 ```
 authorization:
   mode: Webhook
@@ -2468,7 +2478,7 @@ Restart the kubelet service:
 **Audit (as root):**
 
 ```
-/bin/cat /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet
+/bin/sh -c "cat /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet-config.d/*.conf /var/snap/k8s/common/args/kubelet 2>/dev/null"
 ```
 
 **Expected output:**
@@ -2494,6 +2504,9 @@ the following field. Make sure the `--client-ca-file` argument is not set to a
 different file in `/var/snap/k8s/common/args/kubelet`, as arguments override
 the configuration file.
 
+Drop-in files in `/var/snap/k8s/common/args/kubelet-config.d/` override
+the configuration file, so make sure they do not set a different value.
+
 ```
 authentication:
   x509:
@@ -2508,7 +2521,7 @@ Restart the kubelet service:
 **Audit (as root):**
 
 ```
-/bin/cat /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet
+/bin/sh -c "cat /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet-config.d/*.conf /var/snap/k8s/common/args/kubelet 2>/dev/null"
 ```
 
 **Expected output:**
@@ -2534,6 +2547,9 @@ the following field. Make sure the `--read-only-port` argument is not set to a
 non-zero value in `/var/snap/k8s/common/args/kubelet`, as arguments override
 the configuration file.
 
+Drop-in files in `/var/snap/k8s/common/args/kubelet-config.d/` override
+the configuration file, so make sure they do not set a different value.
+
 `readOnlyPort: 0`
 
 Restart the kubelet service:
@@ -2544,7 +2560,7 @@ Restart the kubelet service:
 **Audit (as root):**
 
 ```
-/bin/cat /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet
+/bin/sh -c "cat /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet-config.d/*.conf /var/snap/k8s/common/args/kubelet 2>/dev/null"
 ```
 
 **Expected output:**
@@ -2732,6 +2748,9 @@ set the following fields. Make sure the `--tls-cert-file` and
 `/var/snap/k8s/common/args/kubelet`, as arguments override the configuration
 file.
 
+Drop-in files in `/var/snap/k8s/common/args/kubelet-config.d/` override
+the configuration file, so make sure they do not set a different value.
+
 ```
 tlsCertFile: <path/to/tls-certificate-file>
 tlsPrivateKeyFile: <path/to/private-key-file>
@@ -2745,7 +2764,7 @@ Restart the kubelet service.
 **Audit (as root):**
 
 ```
-/bin/cat /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet
+/bin/sh -c "cat /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet-config.d/*.conf /var/snap/k8s/common/args/kubelet 2>/dev/null"
 ```
 
 **Expected output:**
@@ -2836,6 +2855,9 @@ subset of these values. Make sure the `--tls-cipher-suites` argument is not
 set in `/var/snap/k8s/common/args/kubelet`, as arguments override the
 configuration file.
 
+Drop-in files in `/var/snap/k8s/common/args/kubelet-config.d/` override
+the configuration file, so make sure they do not set a different value.
+
 ```
 tlsCipherSuites:
   - TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
@@ -2856,7 +2878,7 @@ Restart the kubelet service.
 **Audit (as root):**
 
 ```
-/bin/cat /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet
+/bin/sh -c "cat /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet-config.d/*.conf /var/snap/k8s/common/args/kubelet 2>/dev/null"
 ```
 
 **Expected output:**

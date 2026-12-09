@@ -337,6 +337,11 @@ Run the following commands on nodes that host workloads. In the default
 deployment the control plane nodes functions as workers and they may need
 to be hardened.
 
+The following settings are set as kubelet arguments rather than in a
+[kubelet configuration drop-in file](../kubelet-config.md), because kube-bench
+audits only the arguments and the base file
+`/var/snap/k8s/common/args/kubelet-config.yaml`.
+
 #### Protect kernel defaults
 
 ```{note}
