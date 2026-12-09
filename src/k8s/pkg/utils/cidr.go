@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"encoding/binary"
 	"fmt"
 	"math/big"
 	"net"
@@ -57,6 +58,27 @@ func GetFirstIP(subnet string) (net.IP, error) {
 	).Bytes()
 	r = append(make([]byte, 16), r...)
 	return net.IP(r[len(r)-16:]), nil
+}
+
+// DefaultDNSIP returns the 10th IP of the first CIDR in serviceCIDR, or "" when the subnet has no static band.
+func DefaultDNSIP(serviceCIDR string) (string, error) {
+	first, _, _ := strings.Cut(serviceCIDR, ",")
+	first = strings.TrimSpace(first)
+	_, cidr, err := net.ParseCIDR(first)
+	if err != nil {
+		return "", fmt.Errorf("%q is not a valid subnet CIDR: %w", first, err)
+	}
+	if ones, bits := cidr.Mask.Size(); bits-ones <= 4 {
+		return "", nil
+	}
+	if ip4 := cidr.IP.To4(); ip4 != nil {
+		var out [net.IPv4len]byte
+		binary.BigEndian.PutUint32(out[:], binary.BigEndian.Uint32(ip4)+10)
+		return net.IP(out[:]).String(), nil
+	}
+	var out [net.IPv6len]byte
+	new(big.Int).Add(new(big.Int).SetBytes(cidr.IP.To16()), big.NewInt(10)).FillBytes(out[:])
+	return net.IP(out[:]).String(), nil
 }
 
 // GetKubernetesServiceIPsFromServiceCIDRs returns a list of the first IP addrs from a given service cidr string.
