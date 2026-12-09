@@ -233,11 +233,7 @@ def test_join_with_custom_token_name(instances: List[harness.Instance]):
 extra-sans:
 - my-token
 """
-    joining_cp.exec(
-        ["k8s", "join-cluster", join_token, "--name", "my-node", "--file", "-"],
-        input=join_config,
-        text=True,
-    )
+    util.join_cluster(joining_cp, join_token, cfg=join_config, name="my-node")
 
     out = cluster_node.exec(
         ["k8s", "get-join-token", "my-token-2"],
@@ -250,11 +246,7 @@ extra-sans:
 extra-sans:
 - my-token-2
 """
-    joining_cp_with_hostname.exec(
-        ["k8s", "join-cluster", join_token_2, "--file", "-"],
-        input=join_config_2,
-        text=True,
-    )
+    util.join_cluster(joining_cp_with_hostname, join_token_2, cfg=join_config_2)
 
     util.wait_until_k8s_ready(
         cluster_node, instances, node_names={joining_cp.id: "my-node"}
