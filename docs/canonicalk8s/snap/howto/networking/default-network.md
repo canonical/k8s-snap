@@ -69,35 +69,32 @@ lead to unreachable pods/services and nodes. Any configuration options the CNI
 needs to be aware of (e.g. pod and service CIDR, IPv6 support) are set during
 the cluster bootstrap (`k8s bootstrap` command).
 
-
 ### Check Network details
 
 Let's look at the detailed status of the network as reported by Cilium.
 
 First, find the name of a running Cilium pod:
 
-```bash
+```
 sudo k8s kubectl get pod -n kube-system -l k8s-app=cilium
 ```
 
 This lists one Cilium pod per node. For example, on a multi-node cluster, the output may look like this:
 
-```text
+<!-- SPREAD SKIP -->
+```
 NAME           READY   STATUS    RESTARTS      AGE
 cilium-l7mpd   1/1     Running   1 (58m ago)   2d14h
 cilium-v4c7m   1/1     Running   1 (58m ago)   44h
 ```
+<!-- SPREAD SKIP END -->
 
 Once you have a pod name, replace `<cilium-pod-name>` in the following command to see Cilium's status:
 
-<!-- SPREAD SKIP -->
-
-```bash
+```
 sudo k8s kubectl exec -it <cilium-pod-name> -n kube-system -c cilium-agent \
   -- cilium status
 ```
-
-<!-- SPREAD SKIP END -->
 
 <!-- SPREAD
 CILIUM_POD=$(sudo k8s kubectl get pod -n kube-system -l k8s-app=cilium -o jsonpath='{.items[0].metadata.name}')
