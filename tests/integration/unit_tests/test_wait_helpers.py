@@ -434,3 +434,19 @@ def test_join_cluster_skips_wait_for_worker_or_when_disabled(monkeypatch):
     util.join_cluster(instance, _join_token(secret="s"), wait_ready=False)
 
     wait_mock.assert_not_called()
+
+
+def test_join_cluster_skips_wait_for_unpadded_worker_token(monkeypatch):
+    instance = MagicMock()
+    wait_mock = MagicMock()
+    monkeypatch.setattr(util, "wait_until_k8s_ready", wait_mock)
+
+    unpadded_mod3 = _join_token(secret="s", fingerprint="f", _="m!!").rstrip("=")
+    unpadded_mod2 = _join_token(secret="sss", fingerprint="f", _="m!!").rstrip("=")
+    assert len(unpadded_mod3) % 4 == 3
+    assert len(unpadded_mod2) % 4 == 2
+
+    util.join_cluster(instance, unpadded_mod3)
+    util.join_cluster(instance, unpadded_mod2)
+
+    wait_mock.assert_not_called()
