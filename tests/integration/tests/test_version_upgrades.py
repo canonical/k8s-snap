@@ -138,6 +138,8 @@ def test_version_upgrades(
         current_channel = channel
         LOG.info(f"Upgraded all instances to channel {channel}")
 
+        LOG.info("Waiting for upgrade CRs to complete")
+        _wait_for_upgrades_completed(cp)
         LOG.info("Waiting for all pods to be ready after upgrade")
         util.wait_for_pods_ready(cp)
         LOG.info("All pods are ready after upgrade")
@@ -192,6 +194,7 @@ def test_version_downgrades_with_rollback(
         arch=cp.arch,
         ref=ref,
         min_release=config.VERSION_UPGRADE_MIN_RELEASE,
+        local_snap_version=util.get_local_snap_version(),
     )
     if len(channels) < 2:
         pytest.fail(
@@ -246,6 +249,12 @@ def test_version_downgrades_with_rollback(
             util.check_no_service_restarts_after_stabilization(instance)
             util.check_service_logs_for_panics(instance)
 
+        LOG.info("Waiting for upgrade CRs to complete after Step 1 downgrade")
+        _wait_for_upgrades_completed(cp)
+        LOG.info("Waiting for all pods to be ready after Step 1 downgrade")
+        util.wait_for_pods_ready(cp, retries=180, delay_s=5)
+        LOG.info("All pods are ready after Step 1 downgrade")
+
         last_channel = current_channel
         current_channel = channel
 
@@ -258,6 +267,12 @@ def test_version_downgrades_with_rollback(
             util.check_no_service_restarts_after_stabilization(instance)
             util.check_service_logs_for_panics(instance)
 
+        LOG.info("Waiting for upgrade CRs to complete after Step 2 rollback")
+        _wait_for_upgrades_completed(cp)
+        LOG.info("Waiting for all pods to be ready after Step 2 rollback")
+        util.wait_for_pods_ready(cp, retries=180, delay_s=5)
+        LOG.info("All pods are ready after Step 2 rollback")
+
         for instance in instances:
             LOG.debug(
                 f"Step 3. Final downgrade to channel from {last_channel} → {current_channel}"
@@ -269,16 +284,13 @@ def test_version_downgrades_with_rollback(
             util.check_no_service_restarts_after_stabilization(instance)
             util.check_service_logs_for_panics(instance)
 
-            LOG.info("Rollback segment complete. Proceeding to next downgrade segment.")
-
-        LOG.info("Waiting for all pods to be ready after downgrade segment")
-        # Use a generous timeout for pod readiness after downgrade segments.
-        # Multiple rapid version transitions (downgrade + rollback + final downgrade
-        # across all nodes) can leave pods in a degraded state that takes longer than
-        # the default 10 minutes to recover, especially on arm64.
+        LOG.info("Waiting for upgrade CRs to complete after Step 3 downgrade")
+        _wait_for_upgrades_completed(cp)
+        LOG.info("Waiting for all pods to be ready after Step 3 downgrade")
         util.wait_for_pods_ready(cp, retries=180, delay_s=5)
-        LOG.info("All pods are ready after downgrade segment")
+        LOG.info("All pods are ready after Step 3 downgrade")
 
+        LOG.info("Rollback segment complete. Proceeding to next downgrade segment.")
     LOG.info("Rollback test complete. All downgrade segments verified.")
 
 
@@ -331,10 +343,10 @@ def test_feature_upgrades_inplace(
         if instance.id in [bootstrap_cp.id, worker.id]:
             continue
         token = util.get_join_token(bootstrap_cp, instance)
-        instance.exec(["k8s", "join-cluster", token])
+        util.join_cluster(instance, token)
 
     token = util.get_join_token(bootstrap_cp, worker, "--worker")
-    worker.exec(["k8s", "join-cluster", token])
+    util.join_cluster(worker, token)
 
     util.wait_until_k8s_ready(bootstrap_cp, instances)
     util.wait_for_pods_ready(bootstrap_cp)
@@ -487,6 +499,38 @@ def _get_upgrade_crs(instance: harness.Instance) -> List[dict]:
     return json.loads(out.stdout)["items"]
 
 
+def _wait_for_upgrades_completed(instance: harness.Instance) -> None:
+    """Wait until every Upgrade CR in the cluster reaches the Completed phase."""
+
+    def _all_completed(proc) -> bool:
+        items = json.loads(proc.stdout)["items"]
+        if not items:
+            LOG.info("Waiting for an Upgrade CR to be created")
+            return False
+        failed = [
+            cr["metadata"]["name"]
+            for cr in items
+            if cr.get("status", {}).get("phase") == "Failed"
+        ]
+        if failed:
+            pytest.fail(f"Upgrade CRs entered Failed phase: {failed}")
+        in_progress = [
+            f"{cr['metadata']['name']}={cr.get('status', {}).get('phase', '')}"
+            for cr in items
+            if cr.get("status", {}).get("phase") != "Completed"
+        ]
+        if in_progress:
+            LOG.info("Waiting for upgrades to complete: %s", ", ".join(in_progress))
+            return False
+        return True
+
+    util.stubbornly(retries=60, delay_s=5).on(instance).until(_all_completed).exec(
+        ["k8s", "kubectl", "get", "upgrade", "-o=json"],
+        capture_output=True,
+        text=True,
+    )
+
+
 @pytest.mark.node_count(6)
 @pytest.mark.skipif(
     not config.SNAP,
@@ -528,7 +572,7 @@ def test_feature_upgrades_rollout_upgrade(
     util.wait_until_k8s_ready(main_old, [main_old])
     for instance in instances[1:3]:
         token = util.get_join_token(main_old, instance)
-        instance.exec(["k8s", "join-cluster", token])
+        util.join_cluster(instance, token)
 
     util.wait_until_k8s_ready(main_old, instances[:3])
     # Get initial helm releases to track if they are updated correctly.

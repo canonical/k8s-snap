@@ -133,6 +133,33 @@ MOCK_CHANNEL_MAP_6_TRACKS = {
 }
 
 
+MOCK_CHANNEL_MAP_WITH_PRERELEASES = {
+    "channel-map": [
+        *MOCK_CHANNEL_MAP_6_TRACKS["channel-map"],
+        {
+            "channel": {
+                "name": "1.38-classic/candidate",
+                "architecture": "amd64",
+                "track": "1.38-classic",
+                "risk": "candidate",
+            },
+            "revision": 6233,
+            "version": "v1.38.0-rc.0",
+        },
+        {
+            "channel": {
+                "name": "1.39-classic/edge",
+                "architecture": "amd64",
+                "track": "1.39-classic",
+                "risk": "edge",
+            },
+            "revision": 6234,
+            "version": "v1.39.0-alpha.0",
+        },
+    ]
+}
+
+
 @patch("test_util.snap.get_snap_info")
 def test_get_most_stable_channels_recent_2(mock_get_snap_info):
     mock_get_snap_info.return_value = MOCK_CHANNEL_MAP_6_TRACKS
@@ -340,13 +367,13 @@ def test_previous_track_from_branch(mock_find_stable):
         == "1.35-classic"
     )
 
-    with patch("test_util.util._get_local_snap_version", return_value=(1, 35)):
+    with patch("test_util.util.get_local_snap_version", return_value=(1, 35)):
         assert (
             util._previous_track_from_branch("stacked-fix", snap_path="/tmp/test.snap")
             == "1.34-classic"
         )
 
-    with patch("test_util.util._get_local_snap_version", return_value=None):
+    with patch("test_util.util.get_local_snap_version", return_value=None):
         with patch("test_util.util._get_repo_version", return_value=(1, 34)):
             assert util._previous_track_from_branch("stacked-fix") == "1.33-classic"
 
@@ -360,3 +387,278 @@ def test_previous_track_stacked_base_ref(mock_find_stable, monkeypatch):
     monkeypatch.setattr(config, "GH_REF", None)
 
     assert util.previous_track("/tmp/k8s.snap") == "1.33-classic"
+
+
+@patch("test_util.snap.get_snap_info")
+def test_downgrade_excludes_tracks_newer_than_latest_edge(mock_get_snap_info):
+    mock_get_snap_info.return_value = MOCK_CHANNEL_MAP_WITH_PRERELEASES
+
+    assert snap.build_downgrade_channel_list(
+        channels=["recent", "6"],
+        flavor="classic",
+        arch="amd64",
+        ref="main",
+        min_release="1.32",
+    ) == [
+        "latest/edge/classic",
+        "1.37-classic/candidate",
+        "1.36-classic/candidate",
+        "1.35-classic/stable",
+        "1.34-classic/stable",
+        "1.33-classic/stable",
+        "1.32-classic/stable",
+    ]
+
+    assert snap.build_downgrade_channel_list(
+        channels=["recent", "2"],
+        flavor="classic",
+        arch="amd64",
+        ref="main",
+        min_release="1.32",
+    ) == [
+        "latest/edge/classic",
+        "1.37-classic/candidate",
+        "1.36-classic/candidate",
+    ]
+
+    # A local snap newer or older than latest/edge must not break ordering from latest/edge.
+    for local_ver in ((1, 38), (1, 34)):
+        assert snap.build_downgrade_channel_list(
+            channels=["recent", "2"],
+            flavor="classic",
+            arch="amd64",
+            ref="main",
+            min_release="1.32",
+            local_snap_version=local_ver,
+        ) == [
+            "latest/edge/classic",
+            "1.37-classic/candidate",
+            "1.36-classic/candidate",
+        ]
+
+
+@patch("test_util.snap.get_snap_info")
+def test_upgrade_excludes_tracks_newer_than_latest_edge(mock_get_snap_info):
+    mock_get_snap_info.return_value = MOCK_CHANNEL_MAP_WITH_PRERELEASES
+
+    assert snap.build_upgrade_channel_list(
+        channels=["recent", "6"],
+        flavor="classic",
+        arch="amd64",
+        ref="main",
+        min_release="1.32",
+    ) == [
+        "1.32-classic/stable",
+        "1.33-classic/stable",
+        "1.34-classic/stable",
+        "1.35-classic/stable",
+        "1.36-classic/candidate",
+        "1.37-classic/candidate",
+        "latest/edge/classic",
+    ]
+
+    assert snap.build_upgrade_channel_list(
+        channels=["recent", "8"],
+        flavor="classic",
+        arch="amd64",
+        ref="main",
+        min_release="1.32",
+        snap_path="/tmp/k8s.snap",
+        local_snap_version=(1, 37),
+    ) == [
+        "1.32-classic/stable",
+        "1.33-classic/stable",
+        "1.34-classic/stable",
+        "1.35-classic/stable",
+        "1.36-classic/candidate",
+        "1.37-classic/candidate",
+        "/tmp/k8s.snap",
+    ]
+
+
+@patch("test_util.snap.get_snap_info")
+def test_prerelease_and_release_branch_channel_caps(mock_get_snap_info):
+    mock_get_snap_info.return_value = MOCK_CHANNEL_MAP_WITH_PRERELEASES
+
+    for ref in ("autoupdate/v1.38.0-rc", "refs/heads/autoupdate/v1.38.0-rc"):
+        assert snap.build_downgrade_channel_list(
+            channels=["recent", "2"],
+            flavor="classic",
+            arch="amd64",
+            ref=ref,
+        ) == [
+            "1.38-classic/candidate",
+            "1.37-classic/candidate",
+        ]
+        assert snap.build_upgrade_channel_list(
+            channels=["recent", "2"],
+            flavor="classic",
+            arch="amd64",
+            ref=ref,
+        ) == [
+            "1.37-classic/candidate",
+            "1.38-classic/candidate",
+        ]
+
+    assert snap.build_downgrade_channel_list(
+        channels=["recent", "2"],
+        flavor="classic",
+        arch="amd64",
+        ref="autoupdate/v1.39.0-alpha",
+    ) == [
+        "1.39-classic/edge",
+        "1.38-classic/candidate",
+    ]
+    assert snap.build_upgrade_channel_list(
+        channels=["recent", "2"],
+        flavor="classic",
+        arch="amd64",
+        ref="autoupdate/v1.39.0-alpha",
+        snap_path="/tmp/k8s.snap",
+        local_snap_version=(1, 39),
+    ) == [
+        "1.38-classic/candidate",
+        "1.39-classic/edge",
+        "/tmp/k8s.snap",
+    ]
+
+    assert snap.build_downgrade_channel_list(
+        channels=["recent", "2"],
+        flavor="classic",
+        arch="amd64",
+        ref="release-1.36",
+    ) == [
+        "1.36-classic/candidate",
+        "1.35-classic/stable",
+    ]
+
+    # Unrelated version-like numbers in feature branch names must not cap tracks.
+    assert snap.build_downgrade_channel_list(
+        channels=["recent", "2"],
+        flavor="classic",
+        arch="amd64",
+        ref="fix/go-1.27-build-snap",
+        local_snap_version=(1, 36),
+    ) == [
+        "1.36-classic/candidate",
+        "1.35-classic/stable",
+    ]
+
+
+@patch("test_util.snap.get_snap_info")
+def test_get_most_stable_channels_caps_by_arch_and_flavor_latest_edge(
+    mock_get_snap_info,
+):
+    mock_get_snap_info.return_value = {
+        "channel-map": [
+            {
+                "channel": {"name": "1.36-classic/stable", "architecture": "amd64"},
+                "version": "v1.36.7",
+            },
+            {
+                "channel": {"name": "1.37-classic/candidate", "architecture": "amd64"},
+                "version": "v1.37.1",
+            },
+            {
+                "channel": {"name": "1.38-classic/candidate", "architecture": "amd64"},
+                "version": "v1.38.0-rc.0",
+            },
+            {
+                "channel": {"name": "1.36-classic/stable", "architecture": "arm64"},
+                "version": "v1.36.7",
+            },
+            {
+                "channel": {"name": "1.37-classic/candidate", "architecture": "arm64"},
+                "version": "v1.37.1",
+            },
+            {
+                "channel": {"name": "1.38-classic/candidate", "architecture": "arm64"},
+                "version": "v1.38.0-rc.0",
+            },
+            {
+                "channel": {"name": "1.36/stable", "architecture": "amd64"},
+                "version": "v1.36.7",
+            },
+            {
+                "channel": {"name": "1.37/candidate", "architecture": "amd64"},
+                "version": "v1.37.1",
+            },
+            {
+                "channel": {
+                    "name": "edge/pr-999",
+                    "architecture": "amd64",
+                    "track": "latest",
+                    "risk": "edge",
+                    "branch": "pr-999",
+                },
+                "version": "v1.39.0-alpha.0",
+            },
+            {
+                "channel": {
+                    "name": "edge",
+                    "architecture": "amd64",
+                    "track": "latest",
+                    "risk": "edge",
+                },
+                "version": "v1.38.0",
+            },
+            {
+                "channel": {
+                    "name": "edge",
+                    "architecture": "arm64",
+                    "track": "latest",
+                    "risk": "edge",
+                },
+                "version": "v1.37.1",
+            },
+            {
+                "channel": {
+                    "name": "edge/strict",
+                    "architecture": "amd64",
+                    "track": "latest",
+                    "risk": "edge",
+                    "branch": "strict",
+                },
+                "version": "v1.36.7",
+            },
+        ]
+    }
+
+    assert snap.get_most_stable_channels(
+        3, "classic", "amd64", include_latest=True, reverse=True
+    ) == [
+        "latest/edge/classic",
+        "1.38-classic/candidate",
+        "1.37-classic/candidate",
+        "1.36-classic/stable",
+    ]
+
+    assert snap.get_most_stable_channels(
+        3, "classic", "arm64", include_latest=True, reverse=True
+    ) == [
+        "latest/edge/classic",
+        "1.37-classic/candidate",
+        "1.36-classic/stable",
+    ]
+
+    assert snap.get_most_stable_channels(
+        3, "strict", "amd64", include_latest=True, reverse=True
+    ) == [
+        "latest/edge/strict",
+        "1.36/stable",
+    ]
+
+    # Explicit max_release below latest/edge is kept; above latest/edge is clamped.
+    assert snap.get_most_stable_channels(
+        3, "classic", "arm64", include_latest=True, max_release="1.36", reverse=True
+    ) == [
+        "latest/edge/classic",
+        "1.36-classic/stable",
+    ]
+    assert snap.get_most_stable_channels(
+        3, "classic", "arm64", include_latest=True, max_release="1.39", reverse=True
+    ) == [
+        "latest/edge/classic",
+        "1.37-classic/candidate",
+        "1.36-classic/stable",
+    ]

@@ -57,13 +57,13 @@ applications:
     charm: openstack-integrator
     num_units: 1
     trust: true
-    base: ubuntu@22.04
+    base: ubuntu@24.04
   openstack-cloud-controller:
     charm: openstack-cloud-controller
-    base: ubuntu@22.04
+    base: ubuntu@24.04
   cinder-csi:
     charm: cinder-csi
-    base: ubuntu@22.04
+    base: ubuntu@24.04
 relations:
   - [openstack-cloud-controller:kube-control,            k8s:kube-control]
   - [cinder-csi:kube-control,                            k8s:kube-control]
@@ -81,7 +81,8 @@ Deploy the {{product}} bundle on OpenStack using the modified overlay:
 juju deploy canonical-kubernetes --overlay ~/path/openstack-overlay.yaml --trust
 ```
 
-...and remember to fetch the configuration file!
+...and remember to fetch the kubeconfig file (see [how to access the
+cluster][access-cluster] for more details)!
 
 ```
 juju run k8s/leader get-kubeconfig | yq eval '.kubeconfig' > kubeconfig
@@ -106,3 +107,4 @@ It will not check any other health metrics, like status code or body contents.
 [proxy]: /charm/howto/proxy
 [bundle]: https://github.com/canonical/k8s-bundles/blob/main/main/bundle.yaml
 [openstack-overlay]: https://github.com/canonical/k8s-bundles/blob/main/overlays/openstack.yaml
+[access-cluster]: ./access-cluster.md

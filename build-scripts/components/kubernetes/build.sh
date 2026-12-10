@@ -12,7 +12,8 @@ for app in kubernetes; do
 		export GOEXPERIMENT=opensslcrypto
 	fi
   export CGO_ENABLED=1
-  make WHAT="cmd/${app}" KUBE_CGO_OVERRIDES="${app}" GOFLAGS="-tags=providerless,linux,cgo,ms_tls13kdf"
+  # Link externally so Snapcraft's patchelf does not corrupt Go's internal-linked ELF layout.
+  make WHAT="cmd/${app}" KUBE_CGO_OVERRIDES="${app}" GOFLAGS="-tags=providerless,linux,cgo,ms_tls13kdf" GOLDFLAGS="-linkmode=external"
   cp _output/bin/"${app}" "${INSTALL}/${app}"
 done
 
