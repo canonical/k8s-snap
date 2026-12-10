@@ -45,16 +45,22 @@ three layers:
    binary starts cleanly after the binary swap. Covers
    `snap refresh --channel=<lower>` from a revision that contains the hook.
 2. **Recover** — on start, k8sd detects a data dir written by a newer etcd than
-   the bundled one, runs a compatible newer etcd binary from a still-installed
-   previous snap revision, completes the native downgrade flow, and only then
-   lets the bundled etcd start. Covers `snap revert`, a source revision without
-   the hook and, when the newer revision is still installed, the aborted-upgrade
+   the bundled one, runs a compatible newer etcd binary, completes the native
+   downgrade flow, and only then lets the bundled etcd start. The newer binary
+   comes from a **rescue stash** that the newer revision's `post-refresh` hook
+   copies into `$SNAP_COMMON` before its etcd ever starts, because snapd does
+   not keep the newer revision on every path (the undo of a failed refresh
+   deletes it); still-installed revisions are the second source. Covers
+   `snap revert`, a source revision without the hook and the aborted-upgrade
    undo.
-3. **Restore** — the 1.37 `pre-refresh` hook takes an etcd snapshot before a
-   refresh that crosses an etcd minor boundary. It is the last resort when
-   layers 1 and 2 cannot run and **loses writes made since the snapshot**.
+3. **Restore** — the 1.37 `pre-refresh` hook takes a per-node etcd snapshot
+   before a refresh that crosses an etcd minor boundary. It is the last resort
+   when layers 1 and 2 cannot run and **loses writes made since the snapshot**.
 
-Layers 1 and 2 preserve all data; layer 3 does not.
+Layers 1 and 2 preserve all data; layer 3 does not. Two smaller pieces
+support them: a **wrapper guard** that replaces the opaque panic loop with a
+precise message, and a **cancel** step for the upgrade direction (an enabled
+downgrade pins the cluster version at the older minor until it is cancelled).
 
 ## Rationale
 <!--
@@ -93,16 +99,27 @@ when 1.37 still carried etcd 3.7.1, i.e. across what was then the 1.36/1.37
 boundary. The same failure occurs at the 1.37/1.38 boundary unless this
 proposal lands first.
 
+The older binary can fail even earlier than that panic. etcd 3.6 validates the
+backend's storage version at bootstrap and rejects a newer one
+(`schema.Validate`: "version 3.7 is not supported"; 3.6.17 has no `V3_7` entry
+in `schemaChanges`). A start therefore needs **both** the cluster version and
+the storage version to be at or below the bundled binary's minor, and the
+design (wrapper guard, recovery, downgrade preparation) keys on both. The
+cluster version lifts once every member reports the newer version, which on a
+single-node cluster is immediately: there is no canary window there.
+
 ### Release targeting and ownership
 
-- `release-1.36` and `release-1.37` are both on etcd v3.6.17
+- `release-1.36`, `release-1.37` and `main` are on etcd v3.6.17 at their
+  current heads
   ([#3239](https://github.com/canonical/k8s-snap/pull/3239),
   [#3240](https://github.com/canonical/k8s-snap/pull/3240)); the v3.7.1 bump
   was reverted ([#2848](https://github.com/canonical/k8s-snap/pull/2848)).
-  1.36 → 1.37 therefore crosses **no** etcd minor boundary. The first boundary
-  is **1.37 → 1.38** (etcd 3.6 → 3.7), and the examples in this document use
-  those tracks. If the release decision changes, only the track names and the
-  rollout table change.
+  1.36 → 1.37 therefore crosses **no** etcd minor boundary for the current
+  heads (see the 1.37 window below). The first boundary is **1.37 → 1.38**
+  (etcd 3.6 → 3.7), and the examples in this document use those tracks. If
+  the release decision changes, only the track names and the rollout table
+  change.
 - Skipping minor versions is unsupported (upstream version skew policy, see the
   [upgrade how-to](../canonicalk8s/snap/howto/upgrades.md)), so a node always
   goes 1.36 → 1.37 → 1.38. 1.37 is therefore both the **source** of the
@@ -111,8 +128,26 @@ proposal lands first.
 
   | Revision | Role | Must contain |
   |----------|------|--------------|
-  | 1.37 | source of the upgrade, target of a downgrade | pre-upgrade snapshot (layer 3), k8sd start-up recovery (layer 2), wrapper guard |
-  | 1.38 | target of the upgrade, source of a downgrade | etcd 3.7, `prepare-downgrade` hook (layer 1), arm-before-fail |
+  | 1.37 | source of the upgrade, target of a downgrade | the whole `x-etcd` command set including `prepare-downgrade` (at least its cancel row: the hook that runs on a 1.37 → 1.38 refresh is 1.37's), layer 2 recovery, rewritten wrapper guard, pre-upgrade snapshot |
+  | 1.38 | target of the upgrade, source of a downgrade | etcd 3.7 (needs a bump after 1.38.0-rc.1), `stash-rescue-binary` in `post-refresh` (the stash must come from the 3.7 revision), the same `prepare-downgrade` hook |
+
+- Release gates:
+  - **1.37 window.** `release-1.37` pinned etcd v3.7.1 from 2026-09-03
+    (`57c9f7d8`) to 2026-09-28 (`0a4e1931`). Any 1.37 revision published in
+    that window has storage version 3.7, and refreshing it to current 1.37
+    (etcd 3.6.17) crosses 3.7 → 3.6 *inside* the track with no mechanism.
+    Whether such revisions reached users is **unverified** (needs the store's
+    revision history).
+  - **1.37 is already published** to beta/candidate (rev 6193, v1.37.1) and
+    edge (rev 6262, v1.37.4) without layer 2. The requirement is therefore
+    "before 1.37 stable", with explicit minimum revisions in the release
+    notes. `snap revert` returns to the exact revision the node upgraded
+    from, so the minimum-revision rule also constrains the **upgrade
+    source**, not only the downgrade target.
+  - **1.38 does not ship etcd 3.7 yet.** The published 1.38.0-rc.1 (rev 6264)
+    bundles etcd v3.6.17. "1.38 ships etcd 3.7" needs a minor bump after rc.1,
+    and the boundary CI cannot run until a snap with etcd 3.7 exists. This is
+    a release gate for the whole proposal.
 
 - Ownership: snapd owns *when* binaries swap and the hook window; k8sd owns the
   cluster logic (etcd client, downgrade protocol, recovery on start). Hooks stay
@@ -154,6 +189,15 @@ not a restore. Mixed-version operation is supported during the transition; the
 cluster speaks the protocol of the lowest member version once the downgrade is
 enabled.
 
+The reverse direction needs an explicit step. While `DowngradeInfo.Enabled` is
+set with its target equal to the cluster version, the version monitor never
+lifts the cluster version, even when every member runs the newer binary;
+`CancelDowngradeIfNeeded` only fires when all members equal the *target*.
+Aborting a downgrade, or re-upgrading after one, therefore needs an explicit
+`downgrade cancel` (upstream's rollback procedure does the same). After the
+cancel, the monitor lifts the cluster version once every member runs the newer
+binary (a single node: immediately).
+
 ### Why the `pre-refresh` hook is the right interception point
 
 Snapd refresh task order: `prepare-snap` → `mount-snap` → **`pre-refresh` hook →
@@ -187,45 +231,85 @@ the `post-refresh` lock-file comment in
 ### Why k8sd also recovers on start
 
 The hook cannot cover every path: `snap revert` and the undo of a failed refresh
-run no refresh hooks, and a downgrade from a revision that predates the hook
-never runs it. For those paths the revision that *starts after the swap* has to
-repair the node. That is the revision being downgraded **to**, so layer 2 must
-ship in 1.37 for a 1.38 → 1.37 downgrade.
+run no refresh hooks (`snap revert` does run the target revision's `configure`
+hook, but that hook cannot tell it is part of a rollback), and a downgrade from
+a revision that predates the hook never runs it. For those paths the revision
+that *starts after the swap* has to repair the node. That is the revision being
+downgraded **to**, so layer 2 must ship in 1.37 for a 1.38 → 1.37 downgrade.
 
-On start (`onStart`, before services are started) k8sd:
+Layer 2 cannot depend on snapd keeping the newer revision. The undo of a
+refresh deletes the new revision (undoing `mount-snap` removes its files) and
+restarts the OLD revision's services before that removal, so the 1.37 k8sd may
+find `/snap/k8s/<new-rev>/bin/etcd` and then lose it mid-recovery, or find
+nothing. `refresh.retain` pruning, and the discard of revisions after
+`current` on the next refresh following a revert, have the same effect. The
+newer revision therefore stashes its own etcd binary:
 
-1. skips worker nodes and non-etcd datastores;
-2. reads the etcd **storage version from the data dir** (works offline) and the
-   bundled etcd version from `bom.json`; if the bundled version is not lower it
-   does nothing (this also makes canary rollback a no-op: the cluster version
+- the newer revision's `post-refresh` hook (it runs before
+  `start-snap-services`, so before that revision's etcd has ever started) runs
+  the local-only `k8s x-etcd stash-rescue-binary`;
+- it copies `$SNAP/bin/etcd` plus a small JSON file (etcd version, snap
+  revision, base such as `core22`, interpreter path) into
+  `$SNAP_COMMON/var/lib/etcd-rescue/<major.minor>/`.
+
+On start (`onStart`, before services are started) k8sd schedules recovery
+**asynchronously**, not on the synchronous `OnStart` path, and a recovery
+precheck error never fails `OnStart`. The recovery:
+
+1. skips worker nodes, non-etcd datastores, nodes that are not initialized
+   (no etcd data dir) and nodes whose etcd unit is active;
+2. reads the etcd **storage version and cluster version from the local data
+   dir** (offline bbolt open with a short timeout; a timeout means etcd is
+   running, so the member is not stranded) and the bundled etcd version from
+   `bom.json`; if the bundled version is not lower than either, it does
+   nothing (this also makes canary rollback a no-op: the cluster version
    never moved);
 3. requires a single-minor gap, otherwise fails with "restore from a snapshot
    instead";
-4. finds an etcd binary ≥ the storage version in another installed snap
-   revision (`/snap/k8s/<rev>/bin/etcd`, newest first);
-5. stops the crash-looping etcd service, runs that binary with the snap's
-   `args/etcd` and the revision's own library path, waits for the member to be
-   healthy, and runs the same validate → enable → wait-for-storage-version flow
-   as layer 1;
-6. stops the helper binary and starts the bundled etcd.
+4. finds an etcd binary with the **same major.minor** as the storage version:
+   the rescue stash first, installed snap revisions
+   (`/snap/k8s/<rev>/bin/etcd`, revisions matching `^x?[0-9]+$`) second;
+5. stops the failing etcd unit (the stop can conflict with the in-progress
+   revert/undo change, so it retries with backoff or drives systemd
+   directly), checks via unit state that no other etcd is running, starts the
+   helper binary through the **same argument and environment assembly as the
+   wrapper** (`args/etcd`, env files, ulimit) with the helper's own loader and
+   libraries, watches the child process, waits for the member to be healthy
+   and runs the same state-based flow as layer 1: read cluster version and
+   downgrade info, call validate/enable only when they apply, then wait for
+   the **local** storage version to reach the target;
+6. stops the helper (SIGTERM, `MoveLeader` first if it is the leader) and
+   starts the bundled etcd.
+
+One deadline covers the whole recovery. On timeout the helper is stopped, the
+etcd unit stays disabled and k8sd reports a clear status pointing at layer 3.
 
 This automates the previously manual recovery ("re-upgrade, then downgrade via
 the prepared path"): the member has to be *running* when the downgrade is
-enabled, and the retained newer binary provides that.
+enabled, and the stashed newer binary provides that.
 
 Known limits, to be closed by the tests listed under Testing:
 
-- **Needs a retained newer revision.** `snap revert` and
-  `snap refresh --channel=<lower>` leave the previous revision installed, so
-  recovery should work. For the undo of a failed refresh the new revision is
-  probably discarded, in which case no compatible binary exists and recovery
-  fails → layer 3. Retention is also bounded by `refresh.retain`. *(Unverified —
-  needs a test.)*
+- **Needs a rescue binary.** The stash (or, second, an installed revision with
+  a matching etcd minor) must exist. The stash is absent if the newer
+  revision's `post-refresh` never ran; that revision's etcd then never started
+  on this node, so the cluster version did not move and there is nothing to
+  recover. If the stash is missing or unusable, recovery fails → layer 3.
+- **The helper runs with the stash binary's own base.** The binary's
+  interpreter is pinned to `/snap/<base>/current/...` (core22 for the current
+  build). The stash records the base and interpreter; recovery checks that
+  they exist and fails → layer 3 otherwise. That the bases of the newer and
+  the older revision match is an assumption that must be re-checked on every
+  base change.
 - **Needs a healthy quorum.** Validate and enable are raft writes; on an
-  unhealthy cluster recovery fails and the member stays stopped.
-- **Strict confinement.** The new revision's k8sd executes
-  `/snap/k8s/<old-rev>/bin/etcd` with a custom `LD_LIBRARY_PATH`. Fine on
-  classic; whether the strict AppArmor profile allows it is open.
+  unhealthy cluster recovery hits the deadline, stops the helper and leaves
+  the member stopped.
+- **Strict confinement.** The helper is executed by k8sd, so it runs under
+  k8sd's AppArmor profile and cgroup, not etcd's. snapd's base template
+  allows executing other revisions (`/snap/k8s/** mrkix`), so executing an
+  installed revision is permitted; executing the stash under `$SNAP_COMMON`
+  is unverified. The strict branch is stale (no etcd), so this is untested end
+  to end.
 - **Cluster-wide effect from one node.** Enabling the downgrade is a
   cluster-wide raft write: one node's revert moves the cluster version down
   while other members may still run the newer binary. This is valid etcd
@@ -242,28 +326,36 @@ Known limits, to be closed by the tests listed under Testing:
    the 1.37/1.38 boundary without special-casing.
 3. **The aborted upgrade (auto-revert).** An operator upgrades 1.37 → 1.38;
    etcd 3.7 starts, but another service (or the `configure` hook) then fails,
-   and snapd's **undo** path reverts the node to 1.37. The undo runs no hooks
-   — like `snap revert` — so without mitigation the reverted node strands
-   whenever the cluster version had already moved to 3.7 (**always** on
-   single-node clusters; on HA, when the aborted node was the last to
-   upgrade). Mitigation, in order:
-   1. when the abort is triggered by our own `configure` hook, the
-      **arm-before-fail** step (best-effort `DowngradeEnable` before exiting
-      non-zero — see CLI Changes) leaves the cluster prepared;
-   2. otherwise k8sd's start-up recovery (layer 2) repairs the node, provided
-      the 1.38 revision is still installed;
-   3. otherwise the wrapper guard prints the cause and the recovery options,
+   and snapd's **undo** path reverts the node to 1.37. The undo runs no
+   refresh hooks (as with `snap revert`), so without mitigation the reverted
+   node strands whenever the cluster version had already moved to 3.7
+   (**always** on single-node clusters; on HA, when the aborted node was the
+   last to upgrade). The undo also deletes the 1.38 revision, so recovery
+   cannot rely on it. Mitigation, in order:
+   1. k8sd's start-up recovery (layer 2) repairs the node using the rescue
+      binary that the 1.38 `post-refresh` hook stashed before 1.38's etcd
+      started. If the failure happened before that hook ran, 1.38's etcd
+      never started and there is nothing to repair;
+   2. otherwise the wrapper guard prints the cause and the recovery options,
       and the pre-upgrade snapshot (layer 3) is the way back, with data loss
       since the snapshot.
    This is the most likely real-world trigger of the panic.
-4. **`snap revert` from 1.38 to 1.37.** No hooks run. The cluster version is
-   3.7, the bundled etcd is 3.6. k8sd's start-up recovery (layer 2) runs the
-   still-installed 1.38 etcd, completes the downgrade, and starts etcd 3.6.
+4. **`snap revert` from 1.38 to 1.37.** No refresh hooks run. The cluster
+   version is 3.7, the bundled etcd is 3.6. k8sd's start-up recovery
+   (layer 2) runs the stashed 1.38 etcd (or the still-installed 1.38
+   revision's), completes the downgrade, and starts etcd 3.6.
 5. **Canary rollback.** The most common *intentional* downgrade: one node of
    an HA cluster is upgraded to 1.38 and rolled straight back. The cluster
-   version never moved (all members must run 3.7 before cv lifts), so no
+   version never moved (all members must run 3.7 before cv lifts; a single
+   node has no canary window because cv lifts immediately), so no
    preparation is needed — the decision matrix below explicitly no-ops this
    case instead of blocking it, and start-up recovery finds nothing to do.
+6. **Re-upgrade after an aborted downgrade or a recovered revert.** A
+   downgrade was enabled, some members are back on the newer binary, and the
+   operator upgrades again. The downgrade is still enabled and pins the
+   cluster version at the older minor. The `pre-refresh` hook of the 1.37
+   revision (the hook that runs on this refresh) cancels it; k8sd's start-up
+   task cancels it as well when every member already runs the newer binary.
 
 ## User facing changes
 <!--
@@ -282,32 +374,44 @@ clear example of "before" and "after".
   the etcd downgrade.
 
 - **`snap revert` / undo (new recovery)**: instead of a crash loop, k8sd
-  completes the downgrade on start using the newer etcd binary of the
-  previous revision. The k8sd log shows the recovery steps. If no compatible
-  binary is installed, k8sd fails with a message pointing to the pre-upgrade
-  snapshot.
+  completes the downgrade on start using the newer etcd binary that the newer
+  revision stashed (or, second, one from an installed revision). The k8sd log
+  shows the recovery steps. If no compatible binary exists or the recovery
+  does not finish within its deadline, the etcd unit stays disabled and k8sd
+  reports a status that points to the pre-upgrade snapshot.
 
 - **Pre-upgrade snapshot (new)**: before a refresh that crosses an etcd minor
   boundary (e.g. 1.37 → 1.38), the `pre-refresh` hook saves an etcd snapshot
-  under `$SNAP_COMMON/var/lib/etcd-backup/`. Refreshes inside an etcd minor
-  are unaffected.
+  under `$SNAP_COMMON/var/lib/etcd-backup/`. It is per node (every control
+  plane node takes its own) and is retaken on every run, so a retry after an
+  aborted upgrade does not keep a stale one. Refreshes inside an etcd minor
+  are unaffected. The snapshot is restored with an `etcdutl` that the snap
+  ships next to `etcd`.
 
-- **Aborted-upgrade auto-revert (new guard)**: a node that strands after a
-  failed 1.38 upgrade and cannot be recovered by k8sd gets a precise
-  `k8s.etcd` startup error from the **wrapper guard** (`binary < cv` → exit 1
-  with recovery instructions) instead of an opaque panic loop.
+- **Wrapper guard (new)**: a node that strands after a failed 1.38 upgrade
+  and cannot be recovered by k8sd gets a precise `k8s.etcd` startup error
+  instead of an opaque panic loop. The wrapper reads the local etcd data dir
+  offline and, when the bundled etcd is older than the stored storage
+  version or cluster version, exits 1 with recovery instructions.
 
-- **Aborted-upgrade mitigation (arm-before-fail)**: when the 1.38 `configure`
-  hook itself is what fails the refresh, it arms the etcd downgrade
-  (best-effort, bounded timeout) before exiting non-zero, so the undo-revert
-  to 1.37 lands on a prepared cluster.
+- **Rescue stash (new)**: the `post-refresh` hook of the newer revision copies
+  its etcd binary and a small JSON file to
+  `$SNAP_COMMON/var/lib/etcd-rescue/<major.minor>/`. This adds one etcd binary
+  per retained etcd minor to `$SNAP_COMMON`.
+
+- **Operator override (new)**: a documented setting read with `snapctl get`
+  (proposed name `etcd.downgrade-preparation=skip`; the name is open) turns
+  downgrade-preparation failures into warnings that point to the restore
+  layer, so a refresh away from a broken etcd 3.7 is not blocked by the very
+  preparation that needs that etcd.
 
 Documentation notes: `snap refresh --channel=<lower track>` remains the
 recommended downgrade path (zero downtime, the path CI exercises). `snap revert`
-runs **no** pre/post-refresh hooks (refresh hooks are gated on `!Flags.Revert`),
-so across an etcd minor boundary it relies on layer 2. It is documented as
-supported only once the revert recovery tests listed under Testing pass;
-until then it stays unsupported.
+runs **no** pre/post-refresh hooks (refresh hooks are gated on `!Flags.Revert`)
+but does run the target revision's `configure` hook, so across an etcd minor
+boundary it relies on layer 2. It is documented as supported only once the
+revert recovery tests listed under Testing pass; until then it stays
+unsupported.
 
 ## Alternative solutions
 <!--
@@ -335,7 +439,7 @@ solutions were discarded.
    point the old binary is already in place and the cluster version is already
    3.7; enabling the downgrade requires a *running* member, which no longer
    exists once members panic. Layer 2 solves this differently, by running a
-   *newer* etcd binary from a retained revision so a running member exists.
+   *newer* etcd binary from the rescue stash so a running member exists.
    The wrapper keeps only a fail-fast guard with a clear message.
 4. **Do nothing; document that downgrades are unsupported.** **Rejected**:
    channel downgrades and rollbacks are a tested, advertised part of the
@@ -344,14 +448,27 @@ solutions were discarded.
    targeting (the 3.7.1 bump was reverted, #2848), but it is not a substitute
    for this mechanism: it only moves the first boundary to 1.38. 3.6.x keeps
    receiving patch updates (3.6.13 → 3.6.17 landed on `release-1.37`), and the
-   mechanism must be in 1.37 before 1.38 ships etcd 3.7.
+   mechanism must be in 1.37 (before 1.37 stable) before 1.38 ships etcd 3.7.
 6. **Offline rewrite of the cluster version in the local bbolt backend.**
    **Deferred**: new tooling surface with its own risks; layer 2 reaches the
    same result with etcd's own downgrade flow whenever a newer etcd binary is
-   installed.
+   available (rescue stash).
 7. **Ship etcd 3.7 in 1.37 and patch the released 1.36 first** (so 1.36 carries
    the source-side pieces). **Not chosen**: it changes the released LTS and
    relies on users having taken the 1.36 patch before crossing to 1.37.
+8. **Arm the downgrade from the `configure` hook before it fails
+   (arm-before-fail).** **Rejected**: the `configure` hook runs on every
+   `snap set`, on install, on every refresh including patch refreshes, and on
+   revert. It cannot tell whether the refresh is failing or what the undo
+   target is (`snapctl refresh --pending` is refused outside the
+   `gate-auto-refresh` hook), so it could enable a downgrade on a healthy
+   cluster for which no older binary will ever arrive. The rescue stash covers
+   aborted upgrades instead.
+9. **Rely on snapd retaining the newer revision for layer 2.** **Rejected**:
+   the undo of a refresh deletes the new revision (and restarts the old
+   revision's services before doing so), and `refresh.retain` pruning and
+   revert-then-refresh discard revisions too. The rescue stash removes the
+   dependency.
 
 ## Out of scope
 <!--
@@ -364,9 +481,10 @@ This section is very useful to help guide the implementation details section
 below, or serve as reference for future proposals.
 -->
 
-- **Revert/undo without a retained newer revision.** Layer 2 needs an etcd
-  binary ≥ the storage version in an installed snap revision. snapd decides
-  which revisions survive an undo or `refresh.retain`; when none does, the
+- **Revert/undo without a usable rescue binary.** Layer 2 needs an etcd binary
+  with the storage version's major.minor, from the rescue stash or an
+  installed snap revision, that can run with its own base. When none exists
+  (stash missing, base gone, stash step skipped by the operator override), the
   fallback is the wrapper guard message plus layer 3 (restore).
 - **Offline rewrite of the cluster version.** The panic gates on the member's
   *local* backend cluster version, which no offline tool can rewrite
@@ -374,16 +492,20 @@ below, or serve as reference for future proposals.
   rewriting tool is new surface and is not needed while layer 2 can run a
   newer etcd binary.
 - **The restore procedure.** This proposal defines when the pre-upgrade
-  snapshot is created and where it is stored. How a cluster is restored from it
-  (all members from one snapshot, revision bump, dqlite state) belongs to the
-  backup and restore spec (KU267-02). Restoring is a manual, last-resort
-  operator action and never part of the automatic flow.
+  snapshot is created and where it is stored, and ships the restore tool: the
+  snap contains neither `etcdctl` nor `etcdutl` today, so `etcdutl` is primed
+  next to `etcd`. How a cluster is restored from a snapshot (all members from
+  one snapshot, revision bump, dqlite state) belongs to the backup and restore
+  spec (KU267-02). Restoring is a manual, last-resort operator action and
+  never part of the automatic flow.
 - **Downgrades spanning more than one etcd minor version** (e.g. 1.37 →
   1.32). etcd's `allowedDowngradeVersion` only permits exactly one minor step;
   the matrix hard-fails such requests with a clear message.
 - **Full refresh ordering across nodes.** snapd refreshes each node
   independently; we cannot serialize "all nodes validate, then all swap".
-  The design tolerates this: `enable` is cluster-wide and idempotent, and the
+  The design tolerates this: every step decides from observed state (cluster
+  version, downgrade info, local storage version), so a node that finds the
+  downgrade already enabled resumes instead of failing, and the
   hook's leader-handoff avoids election churn. Tighter integration with the
   Upgrade CR / FeatureUpgrade machinery can be considered later.
 - The legacy k8s-dqlite datastore (upgrades to 1.36+ are already blocked when
@@ -412,28 +534,34 @@ embeds `clientv3.Client`, whose maintenance client exposes
 This section MUST mention any changes to the k8s CLI, e.g. new arguments,
 different outputs.
 -->
-Three new **hidden** commands (not part of the public CLI contract; follows the
-existing `x-snapd-config`, `x-cleanup` pattern), plus a k8sd start-up step and
-one hook behavior:
+Four new **hidden** commands (not part of the public CLI contract; follows the
+existing `x-snapd-config`, `x-cleanup` pattern), plus a k8sd start-up task and
+one operator override:
 
 1. `k8s x-etcd prepare-downgrade` — invoked by the snap `pre-refresh` hook.
    Inputs: current binary version from the **old** revision's own
-   `$SNAP/bom.json`; target revision discovered from the mounted
+   `$SNAP/bom.json`; target revision discovered from snapd's in-progress
+   refresh change, with the target's etcd version read from the mounted
    `/snap/k8s/<rev>/` tree (see Implementation notes); persisted cluster
    version (`cv`) read from the **local member's** `GET /version` endpoint;
-   downgrade info from the maintenance `Status` RPC. Decision matrix
-   (major.minor granularity):
+   downgrade info and the **local** storage version from the maintenance
+   `Status` RPC. The decision is made from this state, never by mapping the
+   error of a validate/enable call: once the first node enables the downgrade,
+   the leader's monitor moves `cv` to the target within about one monitor
+   interval, and from then on validate/enable return
+   `ErrInvalidDowngradeTargetVersion` (etcd checks `target == cv − 1` before it
+   checks `Enabled`). Decision matrix (major.minor granularity):
 
    | # | Condition | Meaning | Action |
    |---|-----------|---------|--------|
    | 1 | worker node / no etcd args | not an etcd member | exit 0 |
    | 2 | no target revision found | same-revision refresh | exit 0 |
-   | 3 | `B_tgt ≥ B_cur` (upgrade/same) | forward refresh | if downgrade still enabled → `Downgrade(CANCEL)`; `ErrNoInflightDowngrade` = success; **etcd unreachable → warn, exit 0** (never block upgrades). On `B_tgt > B_cur` the pre-upgrade snapshot (item 3) runs as well. |
-   | 4 | `B_tgt < B_cur` ∧ `B_tgt == cv` | **canary rollback** (cluster never moved) | no-op, exit 0 |
-   | 5 | `B_tgt < B_cur` ∧ `DowngradeInfo.Enabled(B_tgt)` | already armed (resume after abort) | skip validate/enable; continue at storage wait |
-   | 6 | `B_tgt < B_cur` ∧ `B_tgt == cv − 1` | real, supported downgrade | full preparation (below); exit 0 |
+   | 3 | `B_tgt ≥ B_cur` (upgrade/same), or every candidate ≥ `B_cur` when discovery stays ambiguous | forward refresh | if a downgrade to a lower target is still enabled → `Downgrade(CANCEL)`; `ErrNoInflightDowngrade` = success; **etcd unreachable → warn, exit 0** (never block upgrades; never fail an upgrade on ambiguity). On `B_tgt > B_cur` the pre-upgrade snapshot (item 3) runs as well. This row is why 1.37 must carry the command: on a 1.37 → 1.38 refresh the hook that runs is 1.37's. |
+   | 4 | `B_tgt < B_cur` ∧ `cv == B_tgt` ∧ downgrade **not** enabled ∧ local storage version == `B_tgt` | **canary rollback** (cluster never moved) | no-op, exit 0 |
+   | 5 | `B_tgt < B_cur` ∧ (downgrade enabled with target `B_tgt` ∨ `cv == B_tgt`), row 4 not matched | already armed by this or another node (resume after abort, concurrent hooks) | skip validate/enable; wait for the **local** storage version to reach `B_tgt` (step f), then step g |
+   | 6 | `B_tgt < B_cur` ∧ `cv == B_cur` ∧ no downgrade enabled ∧ `B_tgt == cv − 1` | real, supported downgrade | full preparation (below); exit 0 |
    | 7 | `B_tgt < B_cur` ∧ `B_tgt < cv − 1` | multi-minor skip | exit 1: "unsupported: spans more than one etcd minor" |
-   | 8 | `B_tgt < B_cur` ∧ etcd unreachable | confirmed downgrade, cannot prepare | exit 1 (abort refresh — staying on current revision is the safe state) |
+   | 8 | `B_tgt < B_cur` ∧ etcd unreachable | confirmed downgrade, cannot prepare | exit 1 (abort refresh — staying on current revision is the safe state), unless the operator override is set |
 
    Full preparation (row 6), bounded by an internal 8-minute budget (snapd
    hard-kills hooks at 10 minutes):
@@ -441,59 +569,102 @@ one hook behavior:
    b. free-space check ≥ ~1.2× local DB size
    c. DR snapshot to `$SNAP_COMMON/var/lib/etcd-backup/` (atomic: `.part`
       file + rename; rotate keep-3)
-   d. `Downgrade(VALIDATE, B_tgt)` — `ErrInvalidDowngradeTarget` → exit 1
-   e. `Downgrade(ENABLE, B_tgt)` — `ErrDowngradeInProcess` = success
-   f. poll every member's `Status` until storage version == `B_tgt` (also
-      transitively confirms cv moved)
+   d. `Downgrade(VALIDATE, B_tgt)` — only reached when `cv == B_cur` and no
+      downgrade is enabled; on `ErrInvalidDowngradeTargetVersion` re-read the
+      state once: if another node enabled in the meantime (row 5 now
+      applies) resume at step f, otherwise exit 1
+   e. `Downgrade(ENABLE, B_tgt)` — same re-read on any error
+      (`ErrInvalidDowngradeTargetVersion`, or `ErrDowngradeInProcess` in the
+      seconds before `cv` moves → row 5)
+   f. poll the **local** member's `Status` until its storage version ==
+      `B_tgt` (also transitively confirms `cv` moved). Each node stops only its
+      own member, so the local storage version gates the swap; other members'
+      versions are logged
    g. if the local member is raft leader and another voter exists →
       `MoveLeader` (skipped on single-node)
 
    On any failure → exit non-zero → snapd **aborts the refresh** before any
-   service stop (the safe state). Audit: append one JSON line per run
-   (versions, cv, matrix row, result) to the backup dir — the integration
-   test asserts on it so the mechanism can never silently no-op.
+   service stop (the safe state), unless the operator override applies.
+   Audit: append one JSON line per run (versions, cv, matrix row, result) to
+   the backup dir — the integration test asserts on it so the mechanism can
+   never silently no-op.
+
+   **Operator override.** The hook reads a documented setting with
+   `snapctl get` (proposed `etcd.downgrade-preparation=skip`; the name is
+   open). When set, rows 7 and 8 and any validation or preparation failure
+   become warnings that point to the restore layer (layer 3) and the command
+   exits 0. Without it row 8 would block the main rollback motivation: if
+   etcd 3.7 itself is crashing, the refresh away from it is refused and
+   `snap revert` then depends on layer 2, which needs a running 3.7 binary.
 
 2. `k8s x-etcd prestart-check` — invoked by the etcd service wrapper before
-   `exec` (new revision runs it on every start, including after `snap
-   revert`):
-   - read own binary version from `$SNAP/bom.json`; query peer endpoints
-     (from `args/etcd`) for cv;
-   - reachable peers ∧ `binary < cv` → print exact cause and recovery
-     (k8sd attempts the automatic recovery on start; if that fails, re-refresh
-     to the newer track and downgrade via a hooked revision, or restore the
-     pre-upgrade snapshot) → exit 1;
-   - unreachable or `binary ≥ cv` → **fail open**: `exec` etcd. The guard
-     must never block a legitimate start.
+   `exec` (the new revision runs it on every start, including after `snap
+   revert`). etcd is not running at that point, so the guard reads the **local
+   bbolt backend offline** and makes no peer or network queries (a single
+   node has no peers, a stranded HA member passes a peer check because its
+   peers report the lower cluster version, `--initial-cluster` goes stale,
+   and probes add latency to a whole-cluster power-up):
+   - read own binary version from `$SNAP/bom.json`; open `member/snap/db`
+     read-only with a short timeout; read the `meta` bucket's `storageVersion`
+     and the `cluster` bucket's `clusterVersion`;
+   - `binary < storageVersion` ∨ `binary < clusterVersion` → print exact cause
+     and recovery (k8sd attempts the automatic recovery on start; if that
+     fails, re-refresh to the newer track and downgrade via a hooked
+     revision, or restore the pre-upgrade snapshot) → exit 1. etcd 3.6 fails
+     on the storage version first (`schema.Validate`), the panic follows on
+     the cluster version, so both values are checked;
+   - no data dir (fresh node), read error or lock timeout → warn and **fail
+     open**: `exec` etcd, as for `binary ≥` both versions. The guard must
+     never block a legitimate start.
 
 3. `k8s x-etcd preupgrade-snapshot` — invoked by the snap `pre-refresh` hook
    (layer 3). Shares target-revision discovery with `prepare-downgrade`.
    - acts only when `B_tgt > B_cur` (the refresh crosses an etcd minor
      boundary upwards); patch refreshes and downgrades are no-ops;
-   - skips if a pre-upgrade snapshot for this from→to pair already exists and
-     the cluster version is still the lower one: the first snapshot is the
-     cluster-wide restore point, later nodes of a rolling upgrade skip;
+   - **per node**: the hook cannot use the k8sd API and any skip logic would
+     be based on node-local `$SNAP_COMMON`, so every control plane node takes
+     its own snapshot. No cluster-wide restore point is claimed. There is no
+     skip: each run retakes the snapshot and replaces an earlier one for the
+     same from→to pair, so a retry after an aborted upgrade does not keep a
+     stale snapshot that would discard newer writes. *(Alternative, not
+     chosen: coordinate through an etcd marker key, e.g.
+     `/k8s/preupgrade-snapshot/<from>-to-<to>`, so that only the first node
+     writes. It adds an etcd write to every node's upgrade path and ties
+     snapshotting to a healthy cluster.)*
    - health check on all members, free space ≥ ~1.2× local DB size, then a
      snapshot taken from the **leader** through the etcd client, written to a
      `.part` file and renamed, mode 0600;
    - writes a JSON sidecar (snap revision, etcd version, cluster version,
      members, snapshot hash);
+   - **restore tool**: the snap ships neither `etcdctl` nor `etcdutl`
+     (`override-prime` copies only `bin/etcd`). `etcdutl` must be primed next
+     to `etcd`, or the restore must go through a shipped code path; the
+     restore tool is part of this work;
    - etcd unreachable on this node → warn, exit 0 (never block upgrades);
      snapshot failure with a healthy cluster → exit 1, aborting the refresh
-     before any service stop. *(Open decision: block, the default here because the restore point is the purpose of the step, or warn and continue with a documented override.)*
+     before any service stop (a warning under the operator override).
+     *(Open decision: block, the default here because the restore point is the purpose of the step, or warn and continue with a documented override.)*
 
-4. **k8sd start-up recovery** (no CLI): `onStart` calls
-   `recoverEtcdDowngradeIfNeeded` before `ensureRunningServices`, as described
-   in [Why k8sd also recovers on start](#why-k8sd-also-recovers-on-start).
+4. `k8s x-etcd stash-rescue-binary` — invoked by the snap `post-refresh` hook
+   of the **newer** revision (the hook runs before `start-snap-services`, so
+   before that revision's etcd has started). Local-only. Copies
+   `$SNAP/bin/etcd` and a JSON file (etcd version, snap revision, base such as
+   `core22`, interpreter path) to
+   `$SNAP_COMMON/var/lib/etcd-rescue/<major.minor>/` (atomic: `.part` file +
+   rename, mode 0700). Skips worker nodes and non-etcd datastores. A failure
+   fails the hook, so the refresh is undone before the new etcd starts; a
+   refresh without a rescue binary would strand later rollbacks. *(Open
+   decision: fail, as here, or warn; the operator override turns it into a
+   warning.)*
 
-5. `snap/hooks/configure` behavior change (arm-before-fail): when the
-   `configure` hook of a revision is about to **fail the refresh** (after
-   this change, new revisions only), it first runs
-   `k8s x-etcd prepare-downgrade` logic in downgrade direction as a
-   best-effort parting step (bounded timeout, ≈30 s), so the snapd undo-back
-   to the older revision lands on a prepared cluster. Aborts triggered by a
-   failing *service* at `start-snap-services` are out of reach (configure
-   never runs) — covered by layer 2 when the newer revision is still
-   installed, otherwise by the guard and layer 3.
+5. **k8sd start-up task** (no CLI): `onStart` schedules
+   `recoverEtcdDowngradeIfNeeded` asynchronously, as described in
+   [Why k8sd also recovers on start](#why-k8sd-also-recovers-on-start). The
+   same task issues `Downgrade(CANCEL)` once the local etcd is reachable, when
+   every member's server version is ≥ the bundled etcd version and a
+   downgrade to a lower target is still enabled: an enabled downgrade pins the
+   cluster version even when all members run the newer binary. (The
+   `post-refresh` hook cannot do this: etcd is not running at that point.)
 
 ## Database Changes
 <!--
@@ -507,16 +678,24 @@ none.
 This section MUST mention any new configuration options or service arguments
 that are introduced.
 -->
-No new configuration options or service arguments. New on-disk artifacts:
+One new configuration option: the operator override read by the hooks with
+`snapctl get` (proposed `etcd.downgrade-preparation=skip`; the name is open,
+see CLI Changes). No new service arguments. New on-disk artifacts:
 
 | Path | Content |
 |------|---------|
 | `$SNAP_COMMON/var/lib/etcd-backup/snapshot-<ts>.db` | DR snapshot taken at downgrade-prepare time (rotated, keep latest 3) |
-| `$SNAP_COMMON/var/lib/etcd-backup/preupgrade-<from>-to-<to>-<ts>.db` + `.json` sidecar | pre-upgrade snapshot (layer 3); exempt from the keep-3 rotation, at most one per from→to pair per node, pruned after the next boundary completes |
+| `$SNAP_COMMON/var/lib/etcd-backup/preupgrade-<from>-to-<to>-<ts>.db` + `.json` sidecar | pre-upgrade snapshot (layer 3), per node, at most one per from→to pair per node (retaken on every run); exempt from the keep-3 rotation |
+| `$SNAP_COMMON/var/lib/etcd-rescue/<major.minor>/etcd` + `etcd.json` | rescue binary stash (etcd version, snap revision, base, interpreter path) written by the newer revision's `post-refresh` hook, one entry per etcd minor |
 
-Snapshots contain every Secret in the cluster: root-only (0600). On the strict
-variant `$SNAP_COMMON` is part of `snap save` and its exports, so the files are
-carried there too, as are all retained snapshots (size).
+Snapshots contain every Secret in the cluster: root-only (0600). k8s-snap has
+no `snapshots.yaml`, so **all** of `$SNAP_COMMON` (etcd data, up to 3 DR
+snapshots, the pre-upgrade snapshot and the rescue binary) goes into
+`snap save` and into snapd's automatic snapshot on `snap remove`, on classic as
+well as on strict (size). Pruning needs an owner: k8sd retention removes a
+pre-upgrade snapshot once the cluster has run on its target minor for a
+retention period (proposed 30 days, open) and keeps rescue entries only for the
+bundled etcd minor and the next higher one.
 
 No args changes are needed for the etcd service itself: per the upstream
 checklist, v3.7 introduces no new flags relative to v3.6, so the existing
@@ -535,23 +714,33 @@ be updated (e.g. command outputs).
 - Update the upgrade/downgrade documentation: recommended downgrade path is
   `snap refresh --channel=<lower track>`. `howto/upgrades.md` currently
   advertises `snap revert k8s` for failed upgrades; across an etcd minor
-  boundary it must say that revert relies on k8sd's start-up recovery (layer 2)
-  and that the pre-upgrade snapshot is the fallback.
+  boundary it must say that revert relies on k8sd's start-up recovery (layer 2,
+  using the stashed rescue binary) and that the pre-upgrade snapshot is the
+  fallback. Document the operator override and when to use it (etcd 3.7
+  itself is failing).
 - Troubleshooting page covering the strand scenarios: (a) intentional
   `snap revert`, (b) **aborted-upgrade auto-revert** — what k8sd does on
   start, how to read its log, and how to restore from the pre-upgrade
   snapshot when it cannot recover.
-- 1.37 release notes: 1.38 moves etcd to 3.7; upgrade from the latest 1.37
-  revision; a pre-upgrade snapshot is taken automatically. 1.38 release notes:
-  downgrading across the etcd 3.6/3.7 boundary needs the **currently installed
-  (source) revision** to contain the hook, and the target (1.37) to contain the
-  recovery (minimum revision numbers listed at release time).
+- 1.37 release notes: 1.38 moves etcd to 3.7; upgrade from a 1.37 revision at
+  or above the minimum revision; a per-node pre-upgrade snapshot is taken
+  automatically. 1.38 release notes: downgrading across the etcd 3.6/3.7
+  boundary needs the **currently installed (source) revision** to contain the
+  hook, and the target (1.37) to contain the recovery (minimum revision
+  numbers listed at release time). For `snap revert` the target is the exact
+  revision the node upgraded from, so the minimum revision also applies to the
+  upgrade source.
 
 ## Testing
 <!--
 This section MUST explain how the new feature will be tested.
 -->
 
+- **Release gate**: the boundary tests below need a snap that bundles etcd 3.7.
+  The published 1.38.0-rc.1 still bundles etcd 3.6.17, so they cannot run
+  until a 3.7 snap exists (see Release targeting and ownership). Tests read
+  etcd state through etcd's `/version` endpoint or the Go client; the snap
+  ships no `etcdctl`.
 - **Integration (existing suite)**: `test_version_downgrades_with_rollback`
   ([tests/integration/tests/test_version_upgrades.py](https://github.com/canonical/k8s-snap/blob/4c8a5437d887316d82309829eee723d40a18ab22/tests/integration/tests/test_version_upgrades.py))
   must pass across the 1.37 ↔ 1.38 boundary, including the rollback segments;
@@ -563,45 +752,85 @@ This section MUST explain how the new feature will be tested.
   "worked" without the mechanism firing is a test failure.
 - **Integration (new cases)**:
   - canary rollback: upgrade 1 of 3 CP nodes to 1.38, roll it straight back
-    → succeeds, `endpoint status` shows no `DOWNGRADE ENABLED`, k8sd start-up
-    recovery is a no-op;
+    → succeeds, no downgrade is enabled, k8sd start-up recovery is a no-op;
   - abort-and-resume: abort a downgrade after the hook arms it, refresh back
-    to 1.38 (assert the cancel path clears `DowngradeInfo`), downgrade again
+    to 1.38 (assert the cancel clears `DowngradeInfo` and the cluster version
+    returns to 3.7; the cancel comes from the 1.37 hook, the source revision
+    of this refresh), and a second run where the cancel comes from k8sd's
+    start-up task because every member already runs 3.7; downgrade again
     (assert the resume path);
   - **`snap revert` 1.38 → 1.37** on a single node and on HA: assert k8sd
-    recovery completes, etcd 3.6 starts, data written on 1.38 is present;
+    recovery completes from the rescue stash, etcd 3.6 starts, data written
+    on 1.38 is present; repeat with the stash removed and the 1.38 revision
+    still installed (second source);
   - **aborted upgrade (auto-revert)**: on a single node, start a 1.37 → 1.38
-    refresh, inject a failure *in the `configure` hook* → snapd undo-reverts
-    → assert etcd 3.6 starts (arm-before-fail) and `endpoint status` returns
-    to normal; on a second run, inject the failure via a service at
-    `start-snap-services` → record whether the 1.38 revision is still
-    installed after the undo and assert either k8sd recovery succeeds or the
-    wrapper guard's message appears in the `k8s.etcd` journal and the
-    pre-upgrade snapshot restores;
-  - recovery with no compatible binary (remove the newer revision) → fails with
-    the snapshot message, does not start etcd on a bad data dir;
-  - recovery on an unhealthy cluster → fails, member stays stopped;
-  - HA concurrent pre-refresh hooks converge (`ErrDowngradeInProcess`
-    handled), all members start on 3.6, `DOWNGRADE ENABLED` resets to false;
+    refresh and inject a failure after the 1.38 `post-refresh` hook ran and
+    etcd 3.7 moved the cluster version (a failing service at
+    `start-snap-services`, and separately a failing `configure` hook) →
+    snapd undo-reverts and **deletes the 1.38 revision** → assert recovery
+    via the rescue stash after the 1.38 revision is gone, etcd 3.6 starts and
+    the data is intact. A further run fails the refresh before the 1.38
+    `post-refresh` hook ran → etcd 3.7 never started, nothing to recover,
+    etcd 3.6 keeps running;
+  - stranded HA member: a member that was down when the cluster version
+    moved comes back on 3.6 → the wrapper guard refuses the start with the
+    recovery message, k8sd recovery completes via the stash without calling
+    validate/enable (the cluster is already on 3.6);
+  - recovery with no compatible binary (empty stash, no installed revision,
+    or the recorded base missing) → fails with the snapshot message, the etcd
+    unit stays disabled, etcd does not start on a bad data dir;
+  - recovery on an unhealthy cluster → the deadline hits, the helper is
+    stopped, the unit stays disabled with a clear status, k8sd keeps serving;
+  - k8sd start: on a node that is not bootstrapped, and while `k8s.etcd` is
+    running (repeated `snap restart k8s.k8sd`) → k8sd becomes ready without
+    waiting on recovery;
+  - HA concurrent pre-refresh hooks converge: later nodes find the downgrade
+    enabled / `cv == B_tgt`, skip validate/enable, wait for their local
+    storage version, all members start on 3.6, `DOWNGRADE ENABLED` resets to
+    false;
   - single-node full downgrade 1.38 → 1.37;
   - etcd-down upgrade: stop `k8s.etcd` on one node, refresh 1.37 → 1.38 →
     refresh succeeds (warn-and-continue must not block upgrades);
+  - etcd-down downgrade (3.7 crashing): refresh is refused without the
+    operator override; with the override it proceeds with a warning pointing
+    to the restore layer;
   - simulated unhealthy etcd on a downgrade path → refresh aborts, cluster
     keeps running on the current revision;
-  - **pre-upgrade snapshot**: present after 1.37 → 1.38, absent after a patch
-    refresh inside 1.37, restores with a 3.6 `etcdutl`, sidecar correct; in a
-    rolling HA upgrade only the first node writes the restore-point snapshot;
-  - **strict**: recovery can execute the previous revision's etcd under the
-    strict profile (blocks enabling revert support on the strict variant).
-- **k8sd unit tests**: target-revision discovery (0/1/N mounted candidates,
-  collapse-on-equal-version, ambiguous → fail-safe), the decision matrix
-  rows 1–8 against a fake etcd client (`ErrDowngradeInProcess`/`ErrNoInflightDowngrade`/
-  `ErrInvalidDowngradeTarget` mappings, etcd-down upgrade vs downgrade
-  asymmetry), single-node move-leader skip, arm-before-fail timeout behavior,
-  wrapper guard fail-open semantics, and the recovery path (`NeedsRecovery`,
-  `FindCompatibleBinary`, failure modes above) — the PoC currently has unit
-  tests for version handling and the downgrade orchestration but none for
-  `recover.go`.
+  - **pre-upgrade snapshot**: present on **every** CP node after 1.37 → 1.38
+    (per node), absent after a patch refresh inside 1.37, retaken (not stale)
+    on a retry after an aborted upgrade, restores with the shipped `etcdutl`,
+    sidecar correct;
+  - **rescue stash**: after a 1.37 → 1.38 refresh the stash holds the 3.7
+    binary and a JSON file with the right etcd version, revision and base; it
+    survives `refresh.retain` pruning and revert-then-refresh;
+  - **strict**: recovery can execute the rescue binary / the previous
+    revision's etcd under the strict profile (blocks enabling revert support
+    on the strict variant; the strict branch is stale, so this is untested
+    today).
+- **k8sd unit tests**:
+  - target-revision discovery against a fake snapd REST API (no / one /
+    several in-progress changes, `link-snap` summary parsing, socket
+    unreachable, ambiguous → every-candidate-≥ rule, never failing an
+    upgrade);
+  - the decision matrix rows 1–8 against a fake etcd client, including both
+    state-based cases: (a) after the first node enabled the downgrade
+    (`cv == B_tgt`, or downgrade enabled with target `B_tgt`) → no
+    validate/enable call, wait for the local storage version; (b) `cv ==
+    B_cur` where validate/enable return `ErrInvalidDowngradeTargetVersion`
+    because another node enabled in between → re-read, resume. Also the
+    row 4 / row 5 split (`cv == B_tgt` but local storage version still
+    `B_cur` → wait, not no-op), `ErrNoInflightDowngrade`, etcd-down
+    upgrade vs downgrade asymmetry, the operator override and the
+    single-node move-leader skip;
+  - wrapper guard offline reader: storage version 3.7 / `cv` 3.6 with a 3.6
+    binary blocks, single node, no data dir, locked db → fail open;
+  - recovery: `NeedsRecovery` reads both storage version and `cv`;
+    `FindCompatibleBinary` (same major.minor only, `x<N>` revisions, stash
+    first); bbolt open timeout when etcd holds the lock → skip; not
+    initialized → skip without error; overall deadline; helper argument
+    assembly parity with the wrapper; double-start check via unit state;
+  - `stash-rescue-binary` (atomic write, JSON content) and the cancel task
+    (every member ≥ bundled ∧ downgrade enabled → cancel).
 
 ## Considerations for backwards compatibility
 <!--
@@ -613,32 +842,50 @@ this feature. Some examples:
 - etc
 -->
 
-- **The mechanism ships in two different revisions.**
-  - The pre-refresh hook that runs (layer 1, and the pre-upgrade snapshot of
-    layer 3) and the k8sd binary behind `k8s x-etcd …` belong to the revision
-    installed *before* the refresh (verified: snapd's spread test records
-    `pre-refresh at revision x1` on an x1→x2 refresh).
+- **The mechanism ships in three places.**
+  - The pre-refresh hook that runs (layer 1, the cancel step and the
+    pre-upgrade snapshot of layer 3) and the k8sd binary behind
+    `k8s x-etcd …` belong to the revision installed *before* the refresh
+    (verified: snapd's spread test records `pre-refresh at revision x1` on an
+    x1→x2 refresh). On a 1.37 → 1.38 refresh that is 1.37's hook.
+  - The `post-refresh` hook (rescue stash) belongs to the revision installed
+    *after* the refresh and runs before that revision's services start.
   - The start-up recovery (layer 2) and the wrapper guard run in the revision
     installed *after* the swap, i.e. the revision being downgraded **to**.
 
-  Rollout therefore, with 1.37 unreleased and 1.38 the first etcd 3.7 release:
-  1. land on `main`; include in `release-1.37` **before its first release** —
-     it carries the source-side pieces for the upgrade (pre-upgrade snapshot)
-     and the target-side pieces for a downgrade (recovery, guard);
-  2. 1.38 ships etcd 3.7 together with the `prepare-downgrade` hook and
-     arm-before-fail;
+  `snap revert` runs no pre/post-refresh hooks (refresh hooks are skipped on
+  revert) but does run the target revision's `configure` hook, so it relies on
+  layer 2 and the stash.
+
+  Rollout therefore, with 1.37 already published to beta/candidate/edge and
+  1.38 the first etcd 3.7 release:
+  1. land on `main`; include in `release-1.37` **before 1.37 stable**: the
+     whole `x-etcd` command set including `prepare-downgrade` (at least its
+     cancel row), layer 2 recovery, the rewritten wrapper guard and the
+     pre-upgrade snapshot. 1.37 revisions published earlier (beta/candidate
+     rev 6193, edge rev 6262) lack them, so the release notes state minimum
+     revisions;
+  2. 1.38 ships etcd 3.7 (a bump after 1.38.0-rc.1) together with
+     `stash-rescue-binary` in `post-refresh`;
   3. no backport to `release-1.36` is required: 1.36 → 1.37 crosses no etcd
-     minor boundary. Direct 1.36 → 1.38 is unsupported (minor skipping);
+     minor boundary at the current heads. The exception is a 1.37 revision
+     built in the 2026-09-03 to 2026-09-28 window with etcd v3.7.1 (see
+     Release gates; whether any was published is unverified). Direct
+     1.36 → 1.38 is unsupported (minor skipping);
   4. no backport to ≤1.32 (all ship 3.6.x) — the commands no-op there.
   Release notes must state minimum revisions: downgrades involving revisions
   that predate the change stay broken (documented; recovery via re-upgrade
-  then hooked downgrade).
+  then hooked downgrade). Because `snap revert` returns to the exact revision
+  the node upgraded from, the minimum revision constrains the **upgrade
+  source** as well as the downgrade target.
 - **Aborted-upgrade exposure exists from day one of 1.38** and is reduced by
-  what 1.37 ships: arm-before-fail covers hook-triggered aborts, k8sd recovery
-  covers aborts where the 1.38 revision is still installed, and the pre-upgrade
-  snapshot covers the rest. Without any of these, single-node clusters strand
-  on *every* aborted 1.37 → 1.38 upgrade (cv moves to 3.7 seconds after etcd
-  3.7 starts); HA clusters only when the aborted node was the last to upgrade.
+  what 1.37 and 1.38 ship: k8sd recovery with the rescue stash covers aborts
+  after 1.38's etcd started (the undo deletes the 1.38 revision, so the stash,
+  not snapd retention, makes this work); an abort before 1.38's `post-refresh`
+  hook ran never moved the cluster version; and the pre-upgrade snapshot
+  covers the rest. Without these, single-node clusters strand on *every*
+  aborted 1.37 → 1.38 upgrade (cv moves to 3.7 seconds after etcd 3.7
+  starts); HA clusters only when the aborted node was the last to upgrade.
 - No API/DB changes → no mixed-version k8sd concerns; old and new k8sd
   binaries interoperate as today.
 - Enabling the etcd downgrade sets the cluster version to the older minor and
@@ -646,17 +893,25 @@ this feature. Some examples:
   features become unavailable even before any binary is swapped) — this is
   upstream-defined behavior and will be documented.
 - **Abort/rollback ordering** follows upstream: to abort an in-progress
-  downgrade, members are refreshed *back* to the newer track (the command's
-  upgrade row cancels the armed `DowngradeInfo`; `ErrNoInflightDowngrade`
-  mapped to success). The cluster version only returns to the newer minor
-  once *all* members run the newer binary, so members on the old binary never
-  panic during the abort.
-- **Interruption at any step is covered by construction**: exactly one
-  mutation point (the idempotent `enable` raft write) with read-only steps
-  before it and wait/cleanup steps after it; post-enable states are valid for
-  *both* binary versions. Retries converge via the resume row (downgrade) or
-  the cancel row (upgrade). Timeout risk bounded by the internal 8-minute
-  budget (snapd hard hook limit: 10 minutes).
+  downgrade, members are refreshed *back* to the newer track. The
+  `prepare-downgrade` command's forward row cancels the still-enabled
+  `DowngradeInfo` (`ErrNoInflightDowngrade` mapped to success); because the
+  hook that runs on that refresh is the older revision's, 1.37 carries it, and
+  k8sd's start-up task cancels as well when every member runs the newer
+  binary. The cluster version does **not** return to the newer minor by
+  itself: an enabled downgrade pins it, so without a cancel it stays at the
+  older minor after all members are upgraded. After the cancel the monitor
+  lifts it only once every member runs the newer binary (a single node:
+  immediately), so members on the old binary never panic during the abort.
+- **Interruption at any step is covered by construction.** The mutations are
+  few and each is idempotent or guarded by the observed state: the cancel
+  (upgrade direction), the `enable` raft write, `MoveLeader`, and layer 2's
+  stop/disable of the etcd unit, helper start and bundled start. Read-only
+  steps come before them and wait/cleanup steps after; post-enable states are
+  valid for *both* binary versions. Retries converge via the resume row
+  (downgrade), the cancel row (upgrade) or a re-run of layer 2 on the next
+  k8sd start. Timeout risk is bounded by the internal 8-minute budget (snapd
+  hard hook limit: 10 minutes) and, for layer 2, by its overall deadline.
 - FIPS builds: the change only adds etcd client calls over the existing
   TLS-configured client; no new crypto surface.
 
@@ -688,38 +943,56 @@ k8s::cmd::k8s x-etcd preupgrade-snapshot
 gains the guard between sourcing `lib.sh` and `k8s::common::execute etcd`:
 
 ```bash
-# Fail fast with recovery instructions on unprepared etcd downgrades.
+# Fail fast with recovery instructions when the local etcd data dir is newer
+# than the bundled etcd (offline read, no network).
 k8s::cmd::k8s x-etcd prestart-check
 ```
 
 Both hooks must propagate the exit code (`#!/bin/bash -e` already does).
 
-[snap/hooks/configure](https://github.com/canonical/k8s-snap/blob/4c8a5437d887316d82309829eee723d40a18ab22/snap/hooks/configure)
-gains the arm-before-fail step: on any failure path that would exit non-zero,
-run the downgrade-preparation logic best-effort with a ~30 s bound before
-exiting (see CLI Changes item 5).
+[snap/hooks/post-refresh](https://github.com/canonical/k8s-snap/blob/4c8a5437d887316d82309829eee723d40a18ab22/snap/hooks/post-refresh)
+of the newer revision gains the rescue stash. It runs before
+`start-snap-services`, so before that revision's etcd has started:
 
-### k8sd: new hidden commands `k8s x-etcd prepare-downgrade` / `prestart-check`
+```bash
+# Keep a copy of this revision's etcd so a rollback can recover the data dir.
+k8s::cmd::k8s x-etcd stash-rescue-binary
+```
+
+`snap/hooks/configure` is unchanged. It runs on every `snap set`, install,
+refresh and revert and cannot tell whether a refresh is failing, so it takes
+no part in downgrade preparation (see Alternative solutions).
+
+### k8sd: new hidden commands `k8s x-etcd …`
 
 - Command wiring follows the existing hidden commands
   ([cmd/k8s/k8s_x_snapd_config.go](https://github.com/canonical/k8sd/blob/61a67e5771954b6305c2dd816fd01d8a7f0780ed/cmd/k8s/k8s_x_snapd_config.go));
   the root command has no `PersistentPreRun` requiring the k8sd socket, and
   these commands deliberately use **local files + the etcd client only**
   (`snapctl`-style local reads are precedented by `x-snapd-config`).
-- **Target-revision discovery** (layered, fail-safe):
-  1. list `/snap/k8s/` entries matching `^x?[0-9]+$`, minus `$SNAP_REVISION`;
-  2. zero → row 2 of the matrix; one → target;
-  3. several → read all candidates' `bom.json`; if they share one etcd
-     major.minor → use it (collapses nearly all `refresh.retain=2` cases);
-  4. still ambiguous → parse the in-progress refresh's `link-snap` task
-     summary from `snap change <id>` (classic confinement only);
-  5. still ambiguous → exit 1 with remediation (e.g. `refresh.retain=2`).
-- **PoC note.** The PoC branches pass the target as `--target-revision <N>`,
-  taken from the `Download snap "k8s" (<rev>)` line of `snap change <id>`
-  (`k8s::util::refresh_target_revision`), and read the target's etcd version
-  from the mounted revision's `bom.json`. This is simpler than the layered
-  discovery above and depends on snapd's text output; replacing it, or
-  spiking `snapctl refresh --pending` in `pre-refresh`, is an open item.
+- **Target-revision discovery.** The hook runs as the old revision inside
+  the refresh change. `snapctl refresh --pending` is not usable: snapd
+  refuses it outside the `gate-auto-refresh` hook. `snap changes` /
+  `snap change` text must not be parsed either: the summaries differ between
+  refresh paths (`Refresh "k8s" snap…`, `Auto-refresh snap "k8s"`), which is
+  what broke the PoC. Instead:
+  1. query snapd's REST API over `/run/snapd.socket` for the in-progress
+     change of k8s, `GET /v2/changes?select=in-progress&for=k8s` (JSON), and
+     take the revision from the `link-snap` task summary
+     `Make snap "k8s" (<rev>) available to the system`. `mount-snap` has
+     already mounted the target, so its `bom.json` is at
+     `/snap/k8s/<rev>/bom.json`. Classic confinement has socket access;
+     strict needs the `snapd-control` interface (open question);
+  2. no in-progress k8s change → row 2 of the matrix;
+  3. REST unavailable or the answer unusable → candidates are the
+     `/snap/k8s/` entries matching `^x?[0-9]+$`, minus `$SNAP_REVISION`; one
+     candidate → target; several → read all candidates' `bom.json` and use
+     the etcd major.minor if they share one;
+  4. still ambiguous (e.g. a 1.38 patch refresh with 1.37 still retained:
+     `refresh.retain` defaults to 2 on classic) → treat "every candidate ≥
+     `B_cur`" as an upgrade (row 3); otherwise prepare only if
+     `cv == B_cur`. The hook **never fails the refresh on ambiguity for an
+     upgrade**.
 - Version sources: current binary version from `$SNAP/bom.json` (the hook
   executes the **old** revision's binary; `$SNAP` is old-scoped), target from
   the discovered revision dir. bom parsing mirrors `NodeKubernetesVersion`
@@ -735,26 +1008,81 @@ exiting (see CLI Changes item 5).
   — never hardcode 2379, operators can override ports. clientv3 v3.6.7
   exposes `Downgrade`, `Status` (carries `storageVersion` and
   `downgradeInfo`), `Snapshot`, `MemberList`, `MoveLeader`, `AlarmList`.
-- Error mapping: `ErrDowngradeInProcess` / `ErrNoInflightDowngrade` =
-  success; `ErrInvalidDowngradeTargetVersion` = hard failure with message.
+- Decisions come from state, not from error mapping: read cv (local
+  `/version`), downgrade info and the local storage version first, and call
+  validate/enable only when `cv == B_cur` and no downgrade is enabled.
+  `ErrNoInflightDowngrade` on cancel = success. After a failed validate/enable
+  (`ErrInvalidDowngradeTargetVersion`, or `ErrDowngradeInProcess` in the
+  seconds before cv moves) re-read the state once and resume if a downgrade
+  to `B_tgt` is now enabled; otherwise hard failure with a message.
 
 ### k8sd: start-up recovery
 
-Implemented in the PoC (k8sd `etcd-downgrade-safety`): `onStart` calls
-`recoverEtcdDowngradeIfNeeded` before `ensureRunningServices`
-([pkg/k8sd/app/etcd_downgrade.go](https://github.com/canonical/k8sd/blob/c9444470e43f98c50b5d2e56df14a0d32b785562/pkg/k8sd/app/etcd_downgrade.go)),
+`onStart` schedules `recoverEtcdDowngradeIfNeeded` asynchronously (a goroutine
+with a bounded context, started before `ensureRunningServices` but not awaited)
+and the same task runs the cancel check. The PoC code it builds on is in
+[pkg/k8sd/app/etcd_downgrade.go](https://github.com/canonical/k8sd/blob/c9444470e43f98c50b5d2e56df14a0d32b785562/pkg/k8sd/app/etcd_downgrade.go),
 which uses `downgrade.NeedsRecovery`, `FindCompatibleBinary` and `Recover`
 ([pkg/etcd/downgrade/recover.go](https://github.com/canonical/k8sd/blob/c9444470e43f98c50b5d2e56df14a0d32b785562/pkg/etcd/downgrade/recover.go)).
 Orchestration shared with the hook lives in `PrepareDowngrade` /
 `WaitForStorageVersion` / `CancelDowngrade`
 ([pkg/etcd/downgrade/downgrade.go](https://github.com/canonical/k8sd/blob/c9444470e43f98c50b5d2e56df14a0d32b785562/pkg/etcd/downgrade/downgrade.go)).
-The snap side of the PoC is
+Behavior is as specified in
+[Why k8sd also recovers on start](#why-k8sd-also-recovers-on-start).
+
+### PoC status
+
+The PoC (k8sd `etcd-downgrade-safety` c9444470; k8s-snap
 [1cc58fc](https://github.com/canonical/k8s-snap/commit/1cc58fc4241f690c0f07f2f8505c4fa94d83b00c)
-(hook, `lib.sh`) with the test
-`test_etcd_downgrade_across_minor_version`
-([edec57d](https://github.com/canonical/k8s-snap/commit/edec57debdd9744771fc84c7b888facf6536bcad)).
-The PoC has not been run against `snap revert`, the undo path, or strict
-confinement.
+hook and `lib.sh`, and
+[edec57d](https://github.com/canonical/k8s-snap/commit/edec57debdd9744771fc84c7b888facf6536bcad)
+with the test `test_etcd_downgrade_across_minor_version`) is **not yet the
+implementation**:
+
+- **Layer 1 is a no-op.** The hook passes `--target-revision <N>` taken from
+  `k8s::util::refresh_target_revision`, which finds the change by grepping
+  `snap changes` for `Refresh snap "k8s"`. snapd writes `Refresh "k8s"
+  snap…` and, for auto-refresh, `Auto-refresh snap "k8s"`, so neither matches.
+  The target is always empty and the hook warns and exits 0, i.e. it fails
+  open, which also contradicts row 8. The REST-based discovery above replaces
+  it.
+- **The PoC test asserts nothing about the mechanism.** It goes from local
+  main (etcd v3.6.17) to the previous track (v3.6.17), so it crosses no etcd
+  boundary; it calls `/snap/k8s/current/bin/etcdctl`, which the snap does not
+  ship (the snap contains `bin/etcd`, not `etcdctl`); and it only asserts
+  that storage versions are non-empty. It must cross a real 3.6 ↔ 3.7
+  boundary with two locally built snaps, read state through `/version` or the
+  Go client, and assert on the audit line. It has not been run against
+  `snap revert`, the undo path or strict confinement.
+- **Layer 2 defects to fix before the PoC is the implementation:**
+  1. the storage-version read opens bbolt read-only with no timeout and hangs
+     on the file lock while etcd is running, which blocks `OnStart` on every
+     restart → open with a short `Timeout`; `ErrTimeout` means etcd is running,
+     so skip; run recovery only when the etcd unit is not active;
+  2. it calls `GetClusterConfig` before checking that the node is
+     initialized, so k8sd exits on un-bootstrapped nodes → return early when
+     there is no etcd data dir / the node is not initialized, and never turn a
+     recovery precheck error into an `OnStart` failure;
+  3. the helper etcd gets its arguments split with `strings.Fields`, which
+     keeps the quotes of `--key="value"` → start it through the same argument
+     and environment assembly as the wrapper (bash evaluation, env files,
+     ulimit), or share one function; watch the child process and abort when it
+     exits;
+  4. no overall deadline → one deadline over all of `Recover`; on timeout kill
+     the helper (SIGTERM, `MoveLeader` first if it is the leader) and leave the
+     unit disabled with a clear status;
+  5. `snap stop` conflicts with the in-progress revert/undo change → retry
+     with backoff or drive systemd directly; run recovery asynchronously, not
+     on the synchronous `OnStart` path;
+  6. `NeedsRecovery` reads only the storage version → read both storage
+     version and cv;
+  7. `FindCompatibleBinary` accepts any binary ≥ the storage version and
+     skips `x<N>` local revisions → require the **same** major.minor as the
+     storage version and handle `x<N>` revisions;
+  8. no double-start check → check the etcd unit state before starting the
+     helper.
+- **Unit-test gap.** The PoC has unit tests for version handling and the
+  downgrade orchestration but none for `recover.go` (no `recover_test.go`).
 
 ### Key etcd facts (pinned at v3.7.1, commit `5e7fd0de`)
 
@@ -771,22 +1099,51 @@ confinement.
   `server/etcdserver/server.go`, `version/monitor.go`).
 - A member that is **down when cv commits misses it locally**: the
   stranded-member trap. Recovery is to start a binary ≥ the stored cluster
-  version so raft catch-up (or a fresh enable) can bring the local cv down —
+  version so raft catch-up can bring the local cv down (the cluster may
+  already be on the target, in which case validate/enable are skipped) —
   by hand "re-upgrade, then downgrade", or automatically via layer 2.
 - 3.6↔3.7 schema is identical (`schemaChanges[V3_7] = {}`); no 3.7-annotated
   `InternalRaftRequest` fields, so the WAL gate passes.
 - When all members reach the target, `CancelDowngradeIfNeeded` clears the
   downgrade flag automatically (~5 s cadence, leader-driven).
-- Concurrent enable from multiple nodes is idempotent (validate→propose with
-  identical `DowngradeInfo`); `ErrDowngradeInProcess` maps to success.
+- `DowngradeValidate` checks `target == cv − 1` **before** it checks
+  `DowngradeInfo.Enabled`, and `Downgrade(ENABLE)` validates first
+  (`server/etcdserver/version/version.go`). Once the first node enables, the
+  leader's monitor sets cv to the target within about one
+  `monitorVersionInterval`; from then on validate and enable return
+  `ErrInvalidDowngradeTargetVersion`, not `ErrDowngradeInProcess` (which is
+  only seen in the seconds before cv moves). The flow therefore decides from
+  state (cv, downgrade info, local storage version), not from RPC errors.
+- etcd 3.6 fails earlier than the cv panic on a 3.7 storage version:
+  `schema.Validate` ("version 3.7 is not supported"), because 3.6.17's
+  `schemaChanges` has no `V3_7` entry (`server/etcdserver/bootstrap.go`,
+  `server/storage/schema`). The gate is both cv and storage version.
+- An enabled downgrade pins cv: while `DowngradeInfo.Enabled` has a target
+  equal to cv, `decideClusterVersion` returns nil
+  (`server/etcdserver/version/monitor.go`) even when every member runs the
+  newer binary, and `CancelDowngradeIfNeeded` only fires when all members equal
+  the target. Lifting cv again needs an explicit `downgrade cancel`; without a
+  downgrade, cv lifts when every member reports the newer version (a single
+  node: immediately).
+- Concurrent enables from several nodes converge only through the state read:
+  a later node's validate/enable fails with `ErrInvalidDowngradeTargetVersion`
+  (or `ErrDowngradeInProcess` in the seconds before cv moves), so the hook
+  treats "downgrade enabled with target `B_tgt`" and `cv == B_tgt` as already
+  armed.
 
 ### Sequencing / rollout
 
-1. Land k8sd commands and recovery, k8s-snap hook/guard, the pre-upgrade
-   snapshot and configure arm-before-fail on `main`.
-2. Include the target-side (recovery, guard) and source-side (pre-upgrade
-   snapshot) pieces in `release-1.37` before its first release.
-3. 1.38: etcd 3.7 bump plus the `prepare-downgrade` hook and arm-before-fail.
-4. Enable/verify the downgrade CI across 1.37 ↔ 1.38, including the
-   anti-silent-no-op audit-log assertion and the revert/undo cases.
+1. Land the k8sd commands (`prepare-downgrade` including the cancel row,
+   `prestart-check`, `preupgrade-snapshot`, `stash-rescue-binary`), layer 2
+   recovery with the PoC defects fixed, the cancel task, the k8s-snap
+   hooks/guard and the `etcdutl` priming on `main`.
+2. Include in `release-1.37` before 1.37 stable: the whole `x-etcd` command
+   set including `prepare-downgrade` (at least its cancel row), layer 2
+   recovery, the rewritten wrapper guard and the pre-upgrade snapshot, and
+   record the minimum 1.37 revision.
+3. 1.38: the etcd 3.7 bump (after 1.38.0-rc.1; a release gate), the
+   `prepare-downgrade` hook and `stash-rescue-binary` in `post-refresh`.
+4. Build a snap with etcd 3.7, then enable/verify the downgrade CI across
+   1.37 ↔ 1.38, including the anti-silent-no-op audit-log assertion and the
+   revert/undo cases.
 5. Release notes list minimum source and target revisions.
