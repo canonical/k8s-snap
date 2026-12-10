@@ -338,7 +338,7 @@ deployment the control plane nodes functions as workers and they may need
 to be hardened.
 
 The following settings are set as kubelet arguments rather than in a
-[kubelet configuration drop-in file](../kubelet-config.md), because kube-bench
+[kubelet configuration drop-in file](/snap/howto/kubelet-config.md), because kube-bench
 audits only the arguments and the base file
 `/var/snap/k8s/common/args/kubelet-config.yaml`.
 
