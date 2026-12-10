@@ -190,6 +190,8 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: tests/integration/requirements-test.txt
       - name: Install tox
         uses: $/.github/actions/retry-command
         with:
@@ -199,6 +201,18 @@ jobs:
           command: |
             sudo apt-get update
             sudo apt-get install -y tox
+      - name: Prepare tox environment
+        uses: $/.github/actions/retry-command
+        env:
+          PIP_DEFAULT_TIMEOUT: "60"
+          PIP_RETRIES: "5"
+        with:
+          timeout_minutes: 5
+          max_attempts: 5
+          retry_wait_seconds: 10
+          command: |
+            cd tests/integration
+            tox -r --notest -e integration
       - name: Compute test runners
         id: compute-test-runners
         env:
@@ -269,11 +283,15 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: tests/integration/requirements-test.txt
       - name: Retry Setup Python
         if: ${{ steps.setup-python.outcome == 'failure' }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: tests/integration/requirements-test.txt
       - name: Download k8s-snap
         id: download-snap
         uses: $/.github/actions/download-k8s-snap
@@ -330,6 +348,18 @@ jobs:
           command: |
             sudo apt-get update
             sudo apt-get install -y tox
+      - name: Prepare tox environment
+        uses: $/.github/actions/retry-command
+        env:
+          PIP_DEFAULT_TIMEOUT: "60"
+          PIP_RETRIES: "5"
+        with:
+          timeout_minutes: 5
+          max_attempts: 5
+          retry_wait_seconds: 10
+          command: |
+            cd tests/integration
+            tox -r --notest -e integration
       - name: Generate names for step and artifacts
         if: ${{ always() }}
         env:
