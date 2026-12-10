@@ -1197,11 +1197,14 @@ def join_cluster(
 
 
 def _is_worker_join_token(join_token: str) -> bool:
-    # k8sd marks worker tokens with this magic field; control-plane tokens lack it.
+    # k8sd marks worker tokens with this magic field; pre-1.33 snaps omit '=' padding.
+    token = join_token.strip()
+    padded = token + "=" * (-len(token) % 4)
     try:
-        return json.loads(base64.b64decode(join_token)).get("_") == "m!!"
-    except (ValueError, AttributeError):
+        decoded = json.loads(base64.b64decode(padded))
+    except ValueError:
         return False
+    return isinstance(decoded, dict) and decoded.get("_") == "m!!"
 
 
 def remove_node_with_retry(
