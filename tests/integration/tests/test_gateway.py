@@ -161,10 +161,12 @@ def test_gateway(instances: List[harness.Instance]):
     # Test the Gateway service via nodePort.
     util.stubbornly(retries=15, delay_s=5).on(instance).until(
         lambda p: "Welcome to nginx!" in p.stdout.decode()
-    ).exec(["curl", f"localhost:{gateway_http_port}"])
+    ).exec(util.http_request_cmd(f"http://localhost:{gateway_http_port}"))
 
     gateway_ip = get_external_service_ip(instance)
     assert gateway_ip, "No Gateway IP found."
     util.stubbornly(retries=15, delay_s=5).on(instance).until(
         lambda p: "Welcome to nginx!" in p.stdout.decode()
-    ).exec(["curl", f"{gateway_ip}", "-H", "Host: foo.bar.com"])
+    ).exec(
+        util.http_request_cmd(f"http://{gateway_ip}", headers={"Host": "foo.bar.com"})
+    )

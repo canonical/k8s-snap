@@ -3,7 +3,7 @@
 #
 import logging
 from pathlib import Path
-from typing import Generator, List, Optional, Union
+from typing import Dict, Generator, List, Optional, Set, Union
 
 import pytest
 from pytest_subunit import SubunitTerminalReporter
@@ -37,6 +37,13 @@ def pytest_itemcollected(item):
         )
 
 
+@pytest.hookimpl(tryfirst=True, hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    outcome = yield
+    rep = outcome.get_result()
+    setattr(item, f"rep_{rep.when}", rep)
+
+
 def _harness_clean(h: harness.Harness):
     "Clean up created instances within the test harness."
 
@@ -55,15 +62,26 @@ def _generate_inspection_report(h: harness.Harness, instance_id: str):
 
     try:
         inspection_path = Path(config.INSPECTION_REPORTS_DIR)
+        report_remote = "/inspection-report.tar.gz"
+        inspect_cmd = [
+            "/snap/k8s/current/k8s/scripts/inspect.sh",
+            "--all-namespaces",
+            "--core-dump-dir",
+            config.CORE_DUMP_DIR,
+        ]
+        if config.VARIANT == "strict":
+            # The confined k8s CLI can only write the report below a home directory.
+            report_remote = "/home/ubuntu/inspection-report.tar.gz"
+            inspect_cmd = [
+                "sh",
+                "-c",
+                f"cd /home/ubuntu && {' '.join(inspect_cmd)} {report_remote}",
+            ]
+        else:
+            inspect_cmd.append(report_remote)
         result = h.exec(
             instance_id,
-            [
-                "/snap/k8s/current/k8s/scripts/inspect.sh",
-                "--all-namespaces",
-                "--core-dump-dir",
-                config.CORE_DUMP_DIR,
-                "/inspection-report.tar.gz",
-            ],
+            inspect_cmd,
             capture_output=True,
             text=True,
             check=False,
@@ -79,7 +97,7 @@ def _generate_inspection_report(h: harness.Harness, instance_id: str):
 
         h.pull_file(
             instance_id,
-            "/inspection-report.tar.gz",
+            report_remote,
             (inspection_path / instance_id / "inspection_report.tar.gz").as_posix(),
         )
     except harness.HarnessError as e:
@@ -238,6 +256,8 @@ def network_type(request) -> Union[str, None]:
 def containerd_cfgdir(request) -> str:
     marker = request.node.get_closest_marker("containerd_cfgdir")
     if not marker:
+        if config.VARIANT == "strict":
+            return "/var/snap/k8s/common/etc/containerd"
         return "/etc/containerd"
     cfgdir, *_ = marker.args
     return cfgdir
@@ -265,11 +285,19 @@ def instances(
 
     LOG.info(f"Creating {node_count} instances")
     instances: List[harness.Instance] = []
+    strict = config.VARIANT == "strict"
+    host_denial_baseline = (
+        set(util.prepare_host_apparmor_denials()) if strict else set()
+    )
+    instance_denial_baselines: Dict[str, Set[str]] = {}
     for _ in range(node_count):
         # Create <node_count> instances and setup the k8s snap in each.
         instance = h.new_instance(network_type=network_type)
         instances.append(instance)
-
+        if strict:
+            instance_denial_baselines[instance.id] = set(
+                util.prepare_instance_apparmor_denials(instance)
+            )
         util.preload_snaps(instance)
 
         h.open_ports(
@@ -301,6 +329,8 @@ def instances(
         LOG.warning("Skipping clean-up of instances, delete them on your own")
         return
 
+    denials: List[str] = []
+
     # Collect all the reports before initiating the cleanup so that we won't
     # affect the state of the observed cluster.
     if config.INSPECTION_REPORTS_DIR:
@@ -330,7 +360,31 @@ def instances(
                 exc_info=True,
             )
         finally:
+            if strict:
+                baseline = instance_denial_baselines.get(instance.id, set())
+                denials.extend(
+                    line
+                    for line in util.collect_instance_apparmor_denials(instance)
+                    if line not in baseline
+                )
             instance.delete()
+
+    # A failed test already reports its own error; only fail passing tests on denials.
+    if strict:
+        host_denials = [
+            line
+            for line in util.collect_host_apparmor_denials()
+            if line not in host_denial_baseline
+        ]
+        new_denials = sorted(set(denials + host_denials))
+        if getattr(request.node, "rep_call", None) and request.node.rep_call.passed:
+            assert not new_denials, "AppArmor denials detected:\n" + "\n".join(
+                new_denials
+            )
+        elif new_denials:
+            LOG.warning(
+                "AppArmor denials during failed test:\n%s", "\n".join(new_denials)
+            )
 
 
 @pytest.fixture(scope="function")

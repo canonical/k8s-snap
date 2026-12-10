@@ -35,14 +35,16 @@ def get_snap_info(snap_name=SNAP_NAME):
         raise
 
 
-def filter_arch_and_flavor(channels: List[dict], arch: str, flavor: str) -> List[tuple]:
+def filter_arch_and_variant(
+    channels: List[dict], arch: str, variant: str
+) -> List[tuple]:
     """Filter available channels by architecture and match them with a given regex pattern
-    for a flavor."""
-    if flavor == "strict":
-        pattern = re.compile(r"(\d+)\.(\d+)\/(" + "|".join(RISK_LEVELS) + ")")
+    for a variant."""
+    if variant == "strict":
+        pattern = re.compile(r"(\d+)\.(\d+)-classic\/(edge)")
     else:
         pattern = re.compile(
-            r"(\d+)\.(\d+)-" + re.escape(flavor) + r"\/(" + "|".join(RISK_LEVELS) + ")"
+            r"(\d+)\.(\d+)-" + re.escape(variant) + r"\/(" + "|".join(RISK_LEVELS) + ")"
         )
 
     matched_channels = []
@@ -52,15 +54,20 @@ def filter_arch_and_flavor(channels: List[dict], arch: str, flavor: str) -> List
             match = pattern.match(channel_name)
             if match:
                 major, minor, risk = match.groups()
-                matched_channels.append((channel_name, int(major), int(minor), risk))
+                resolved_name = (
+                    f"{major}.{minor}-classic/edge/strict"
+                    if variant == "strict"
+                    else channel_name
+                )
+                matched_channels.append((resolved_name, int(major), int(minor), risk))
 
     return matched_channels
 
 
 def _get_latest_edge_version(
-    channels: List[dict], arch: str, flavor: str
+    channels: List[dict], arch: str, variant: str
 ) -> Optional[Tuple[int, int]]:
-    """Return the (major, minor) version published to latest/edge for arch/flavor."""
+    """Return the (major, minor) version published to latest/edge for arch/variant."""
     fallback_version = None
     for ch in channels:
         channel = ch.get("channel", {})
@@ -72,11 +79,11 @@ def _get_latest_edge_version(
         risk = channel.get("risk")
         branch = channel.get("branch")
 
-        flavor_names = (f"edge/{flavor}", f"latest/edge/{flavor}") if flavor else ()
+        variant_names = (f"edge/{variant}", f"latest/edge/{variant}") if variant else ()
         is_latest_edge = (track == "latest" and risk == "edge") or name in (
             "edge",
             "latest/edge",
-            *flavor_names,
+            *variant_names,
         )
         if not is_latest_edge:
             continue
@@ -86,8 +93,8 @@ def _get_latest_edge_version(
         if parsed is None:
             continue
 
-        # Prefer an exact flavor branch; fall back to unbranched latest/edge.
-        if flavor and (branch == flavor or name in flavor_names):
+        # Prefer an exact variant branch; fall back to unbranched latest/edge.
+        if variant and (branch == variant or name in variant_names):
             return parsed
         if not branch and (not name or name in ("edge", "latest/edge")):
             fallback_version = parsed
@@ -113,7 +120,7 @@ def _max_release_from_ref(ref_name: str) -> Optional[str]:
 
 def get_most_stable_channels(
     num_of_channels: int,
-    flavor: str,
+    variant: str,
     arch: str,
     include_latest: bool = True,
     min_release: Optional[str] = None,
@@ -121,16 +128,17 @@ def get_most_stable_channels(
     reverse: bool = False,
 ) -> List[str]:
     """Get an ascending list of latest channels based on the number of channels
-    flavour and architecture."""
+    variant and architecture."""
     snap_info = get_snap_info()
+    # Extract channel information and filter by architecture and variant
     raw_channels = snap_info.get("channel-map", [])
-    arch_flavor_channels = filter_arch_and_flavor(raw_channels, arch, flavor)
+    arch_variant_channels = filter_arch_and_variant(raw_channels, arch, variant)
 
     _min_release = major_minor(min_release) if min_release else None
     _max_release = major_minor(max_release) if max_release is not None else None
     if include_latest:
         # Keep channel ordering monotonic when pre-release tracks exceed latest/edge.
-        latest_version = _get_latest_edge_version(raw_channels, arch, flavor)
+        latest_version = _get_latest_edge_version(raw_channels, arch, variant)
         if latest_version is not None and (
             _max_release is None or latest_version < _max_release
         ):
@@ -138,7 +146,7 @@ def get_most_stable_channels(
 
     # Dictionary to store the most stable channels for each version
     channel_map = {}
-    for channel, major, minor, risk in arch_flavor_channels:
+    for channel, major, minor, risk in arch_variant_channels:
         version_key = (int(major), int(minor))
 
         if _min_release and version_key < _min_release:
@@ -168,7 +176,7 @@ def get_most_stable_channels(
     final_channels = [channel_map[v][0] for v in sorted_versions]
 
     if include_latest:
-        latest_channel = f"latest/edge/{flavor}"
+        latest_channel = f"latest/edge/{variant}"
         if reverse:
             final_channels.insert(0, latest_channel)
         else:
@@ -179,7 +187,7 @@ def get_most_stable_channels(
 
 def build_upgrade_channel_list(
     channels: List[str],
-    flavor: str,
+    variant: str,
     arch: str,
     ref: Optional[str] = None,
     min_release: Optional[str] = None,
@@ -209,7 +217,7 @@ def build_upgrade_channel_list(
 
         resolved_channels = get_most_stable_channels(
             num_of_channels=num_channels,
-            flavor=flavor,
+            variant=variant,
             arch=arch,
             include_latest=include_latest,
             min_release=min_release,
@@ -238,7 +246,7 @@ def build_upgrade_channel_list(
 
 def build_downgrade_channel_list(
     channels: List[str],
-    flavor: str,
+    variant: str,
     arch: str,
     ref: Optional[str] = None,
     min_release: Optional[str] = None,
@@ -268,7 +276,7 @@ def build_downgrade_channel_list(
             max_release = f"{local_snap_version[0]}.{local_snap_version[1]}"
         return get_most_stable_channels(
             num_of_channels=num_channels,
-            flavor=flavor,
+            variant=variant,
             arch=arch,
             include_latest=include_latest,
             min_release=min_release,
@@ -280,18 +288,18 @@ def build_downgrade_channel_list(
 
 
 def get_channels(
-    num_of_channels: int, flavor: str, arch: str, risk_level: str, include_latest=True
+    num_of_channels: int, variant: str, arch: str, risk_level: str, include_latest=True
 ) -> List[str]:
-    """Get channels based on the risk level, architecture and flavour."""
+    """Get channels based on the risk level, architecture and variant."""
     snap_info = get_snap_info()
-    arch_flavor_channels = filter_arch_and_flavor(
-        snap_info.get("channel-map", []), arch, flavor
+    arch_variant_channels = filter_arch_and_variant(
+        snap_info.get("channel-map", []), arch, variant
     )
 
-    matching_channels = [ch[0] for ch in arch_flavor_channels if ch[3] == risk_level]
+    matching_channels = [ch[0] for ch in arch_variant_channels if ch[3] == risk_level]
     matching_channels = matching_channels[:num_of_channels]
     if include_latest:
-        latest_channel = f"latest/edge/{flavor}"
+        latest_channel = f"latest/edge/{variant}"
         matching_channels.append(latest_channel)
 
     return matching_channels

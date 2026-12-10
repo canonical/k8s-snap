@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Benjamin Schimke <benjamin.schimke@canonical.com>
+Date: Thu, 10 Dec 2026 13:39:43 +0100
+Subject: [PATCH] cri: keep seccomp profiles for privileged containers
+
+Upstream drops the seccomp profile for privileged containers, so with a
+confined containerd (a strict snap with docker-support's
+privileged-containers) a privileged pod runs without any syscall filter.
+Keep the requested profile instead, so the kubelet's RuntimeDefault or a
+Localhost profile applies to privileged pods too. An explicit Unconfined
+profile still opts out.
+---
+ internal/cri/sputil/seccomp_linux.go      |  7 +++----
+ internal/cri/sputil/seccomp_linux_test.go | 20 ++++++++++++++++++--
+ 2 files changed, 21 insertions(+), 6 deletions(-)
+
+diff --git a/internal/cri/sputil/seccomp_linux.go b/internal/cri/sputil/seccomp_linux.go
+index b0918ea..307625d 100644
+--- a/internal/cri/sputil/seccomp_linux.go
++++ b/internal/cri/sputil/seccomp_linux.go
+@@ -38,10 +38,9 @@ func GenerateSeccompSecurityProfile(profilePath string, unsetProfilePath string)
+ 
+ // GenerateSeccompSpecOpts generates containerd SpecOpts for seccomp.
+ func GenerateSeccompSpecOpts(sp *runtime.SecurityProfile, privileged, seccompEnabled bool) (oci.SpecOpts, error) {
+-	if privileged {
+-		// Do not set seccomp profile when container is privileged
+-		return nil, nil
+-	}
++	// Unlike upstream, keep the profile for privileged containers: under a confined
++	// containerd (strict snap) they would otherwise run without any syscall filter.
++	_ = privileged
+ 	if !seccompEnabled {
+ 		if sp != nil {
+ 			if sp.ProfileType != runtime.SecurityProfile_Unconfined {
+diff --git a/internal/cri/sputil/seccomp_linux_test.go b/internal/cri/sputil/seccomp_linux_test.go
+index ad6f57a..74bea35 100644
+--- a/internal/cri/sputil/seccomp_linux_test.go
++++ b/internal/cri/sputil/seccomp_linux_test.go
+@@ -57,9 +57,15 @@ func TestGenerateSeccompSecurityProfileSpecOpts(t *testing.T) {
+ 			disable: true,
+ 		},
+ 		{
+-			desc:       "should not set seccomp when privileged is true",
++			desc:       "should set default seccomp when privileged is true",
+ 			profile:    seccompDefaultProfile,
+ 			privileged: true,
++			specOpts:   seccomp.WithDefaultProfile(),
++		},
++		{
++			desc:       "should not set seccomp when privileged and unconfined",
++			profile:    unconfinedProfile,
++			privileged: true,
+ 		},
+ 		{
+ 			desc:    "should not set seccomp when seccomp is unconfined",
+@@ -113,12 +119,22 @@ func TestGenerateSeccompSecurityProfileSpecOpts(t *testing.T) {
+ 			},
+ 		},
+ 		{
+-			desc:       "sp should not set seccomp when privileged is true",
++			desc:       "sp should set default seccomp when privileged is true",
+ 			privileged: true,
++			specOpts:   seccomp.WithDefaultProfile(),
+ 			sp: &runtime.SecurityProfile{
+ 				ProfileType: runtime.SecurityProfile_RuntimeDefault,
+ 			},
+ 		},
++		{
++			desc:       "sp should set specified profile when privileged is true",
++			privileged: true,
++			specOpts:   seccomp.WithProfile("test-profile"),
++			sp: &runtime.SecurityProfile{
++				ProfileType:  runtime.SecurityProfile_Localhost,
++				LocalhostRef: profileNamePrefix + "test-profile",
++			},
++		},
+ 		{
+ 			desc: "sp should not set seccomp when seccomp is unconfined",
+ 			sp: &runtime.SecurityProfile{
+-- 
+2.43.0
+

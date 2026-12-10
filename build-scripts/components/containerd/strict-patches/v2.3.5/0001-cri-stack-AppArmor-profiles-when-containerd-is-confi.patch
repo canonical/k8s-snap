@@ -1,0 +1,122 @@
+From 7cfe8f5be4b3c13bc0967a23819a5c0268c04023 Mon Sep 17 00:00:00 2001
+From: Benjamin Schimke <benjamin.schimke@canonical.com>
+Date: Wed, 2 Dec 2026 16:03:04 +0100
+Subject: [PATCH] cri: stack AppArmor profiles when containerd is confined
+
+When containerd runs under its own AppArmor profile, as in a strictly
+confined snap, replacing that profile with the container profile is not
+allowed for NoNewPrivileges containers. Stacking the container profile
+on top works with NoNewPrivileges and keeps containerd's profile
+bounding the container.
+---
+ internal/cri/sputil/apparmor_linux.go      | 35 ++++++++++++++++++++--
+ internal/cri/sputil/apparmor_linux_test.go | 24 +++++++++++++++
+ 2 files changed, 57 insertions(+), 2 deletions(-)
+
+diff --git a/internal/cri/sputil/apparmor_linux.go b/internal/cri/sputil/apparmor_linux.go
+index 3e352b9..412dccb 100644
+--- a/internal/cri/sputil/apparmor_linux.go
++++ b/internal/cri/sputil/apparmor_linux.go
+@@ -18,18 +18,49 @@ package sputil
+ 
+ import (
+ 	"bufio"
++	"context"
+ 	"errors"
+ 	"fmt"
+ 	"io"
+ 	"os"
+ 	"strings"
+ 
++	specs "github.com/opencontainers/runtime-spec/specs-go"
+ 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
+ 
+ 	"github.com/containerd/containerd/v2/contrib/apparmor"
++	"github.com/containerd/containerd/v2/core/containers"
+ 	"github.com/containerd/containerd/v2/pkg/oci"
+ )
+ 
++// isConfined reports whether containerd itself runs under an AppArmor profile.
++var isConfined = func() bool {
++	for _, p := range []string{"/proc/self/attr/apparmor/current", "/proc/self/attr/current"} {
++		if b, err := os.ReadFile(p); err == nil {
++			label := strings.TrimSpace(string(b))
++			return label != "" && label != "unconfined"
++		}
++	}
++	return false
++}
++
++// withStacking stacks the container profile on top of containerd's own profile when containerd
++// is confined (e.g. a strict snap), so the container gets the intersection of both.
++func withStacking(opt oci.SpecOpts) oci.SpecOpts {
++	if !isConfined() {
++		return opt
++	}
++	return func(ctx context.Context, client oci.Client, c *containers.Container, s *specs.Spec) error {
++		if err := opt(ctx, client, c, s); err != nil {
++			return err
++		}
++		if p := s.Process.ApparmorProfile; p != "" && !strings.HasPrefix(p, "&") {
++			s.Process.ApparmorProfile = "&" + p
++		}
++		return nil
++	}
++}
++
+ func GenerateApparmorSecurityProfile(profilePath string) (*runtime.SecurityProfile, error) {
+ 	if profilePath != "" {
+ 		return generateSecurityProfile(profilePath)
+@@ -70,7 +101,7 @@ func GenerateApparmorSpecOpts(sp *runtime.SecurityProfile, privileged, apparmorE
+ 			return nil, nil
+ 		}
+ 		// TODO (mikebrow): delete created apparmor default profile
+-		return apparmor.WithDefaultProfile(appArmorDefaultProfileName), nil
++		return withStacking(apparmor.WithDefaultProfile(appArmorDefaultProfileName)), nil
+ 	case runtime.SecurityProfile_Localhost:
+ 		// trimming the localhost/ prefix just in case even through it should not
+ 		// be necessary with the new SecurityProfile struct
+@@ -81,7 +112,7 @@ func GenerateApparmorSpecOpts(sp *runtime.SecurityProfile, privileged, apparmorE
+ 			}
+ 			return nil, fmt.Errorf("apparmor profile not found %s", appArmorProfile)
+ 		}
+-		return apparmor.WithProfile(appArmorProfile), nil
++		return withStacking(apparmor.WithProfile(appArmorProfile)), nil
+ 	default:
+ 		return nil, errors.New("apparmor unknown ProfileType")
+ 	}
+diff --git a/internal/cri/sputil/apparmor_linux_test.go b/internal/cri/sputil/apparmor_linux_test.go
+index c203d46..3a5084f 100644
+--- a/internal/cri/sputil/apparmor_linux_test.go
++++ b/internal/cri/sputil/apparmor_linux_test.go
+@@ -216,3 +216,27 @@ func TestGenerateApparmorSpecOpts(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestWithStacking(t *testing.T) {
++	orig := isConfined
++	t.Cleanup(func() { isConfined = orig })
++
++	for _, tc := range []struct {
++		name     string
++		confined bool
++		profile  string
++		expected string
++	}{
++		{"unconfined keeps the profile", false, "cri-containerd.apparmor.d", "cri-containerd.apparmor.d"},
++		{"confined stacks the default profile", true, "cri-containerd.apparmor.d", "&cri-containerd.apparmor.d"},
++		{"confined stacks a localhost profile", true, "custom", "&custom"},
++		{"confined does not stack twice", true, "&custom", "&custom"},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			isConfined = func() bool { return tc.confined }
++			spec := runtimespec.Spec{Process: &runtimespec.Process{}}
++			assert.NoError(t, withStacking(apparmor.WithProfile(tc.profile))(context.TODO(), nil, nil, &spec))
++			assert.Equal(t, tc.expected, spec.Process.ApparmorProfile)
++		})
++	}
++}
+-- 
+2.43.0
+

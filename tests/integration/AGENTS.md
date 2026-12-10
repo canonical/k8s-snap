@@ -23,14 +23,29 @@ All runtime config is via `TEST_*` environment variables. Key variables:
 | `TEST_SUBSTRATE` | `lxd` | Harness backend: `lxd`, `juju`, `multipass` |
 | `TEST_SNAP` | _(none)_ | Absolute path to a local `.snap` file to test |
 | `TEST_SNAP_NAME` | `k8s` | Snap name when installing from store |
-| `TEST_FLAVOR` | `classic` | Snap flavor: `classic` or `strict` |
+| `TEST_VARIANT` | `classic` | Snap variant: `classic` or `strict` |
 | `TEST_SKIP_CLEANUP` | `0` | Set to `1` to leave instances alive after tests |
 | `TEST_LXD_IMAGE` | `ubuntu:22.04` | LXD image for containers |
 | `TEST_VERSION_UPGRADE_CHANNELS` | _(none)_ | Space-separated channel list for upgrade tests |
 | `TEST_INSPECTION_REPORTS_DIR` | _(none)_ | Directory for post-test inspection reports |
+| `TEST_MULTIPASS_IMAGE` | `22.04` | Multipass image; a `core:` image (e.g. `core:core24`) runs the nodes on Ubuntu Core |
+| `TEST_SNAPD_SNAP` | _(none)_ | Local snapd `.snap` installed with `--dangerous` on each node before the snap under test |
+| `TEST_SNAPD_CHANNEL` | _(none)_ | snapd channel to install on each node before the snap under test |
 
 Constants (paths, URLs, versions) live in `tests/test_util/config.py`. Read it before
 adding new configuration values.
+
+To run the tests on Ubuntu Core, use the strict snap on Multipass Core VMs. Core has no
+apt or curl, so the registry mirror and snap preloading must be off and in-instance HTTP
+requests must use `util.http_request_cmd` instead of `curl`. Stacked pod profiles need a
+snapd with `docker-support` stacking rules, so point `TEST_SNAPD_SNAP` at one until a
+release has them:
+
+```bash
+TEST_SUBSTRATE=multipass TEST_MULTIPASS_IMAGE=core:core24 TEST_VARIANT=strict \
+TEST_SNAP=$HOME/k8s-strict.snap TEST_USE_LOCAL_MIRROR=0 TEST_PRELOAD_SNAPS=0 \
+tox -e integration -- tests/test_smoke.py
+```
 
 ## Test Tagging
 
@@ -113,7 +128,7 @@ never under `tests/test_util/` where `e2e-tests.yaml` would collect them into th
 Snap Store API and channel utilities. Reuse these instead of inline HTTP requests:
 
 - `get_snap_info(snap_name=SNAP_NAME)` — fetch snap metadata from the store
-- `get_channels(num, flavor, arch, risk_level)` — list matching channels
+- `get_channels(num, variant, arch, risk_level)` — list matching channels
 - `get_most_stable_channels(...)` — ascending list of channels by stability
 - Constants: `SNAPSTORE_INFO_API`, `SNAPSTORE_HEADERS`, `RISK_LEVELS`, `SNAP_NAME`
 
