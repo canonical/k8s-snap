@@ -300,7 +300,7 @@ jobs:
           artifact: ${{ inputs.artifact }}
       - name: Setup LXD
         if: ${{ inputs.substrate == 'lxd' }}
-        timeout-minutes: 35
+        timeout-minutes: 50
         uses: $/.github/actions/setup-lxd
         with:
           bridges: "lxdbr0,dualstack-br0,ipv6-br0,jumbo-br0,dual-nic-br0"

@@ -52,7 +52,7 @@ jobs:
           sed -i -E "s|(- go/[^/[:space:]]+/)[^[:space:]]+|\1${GO_SNAP_RISK}|" snap/snapcraft.yaml
           grep -nE '^\s*- go/' snap/snapcraft.yaml
       - name: Setup LXD
-        timeout-minutes: 35
+        timeout-minutes: 50
         uses: $/.github/actions/setup-lxd
       - name: Install snapcraft
         uses: $/.github/actions/retry-command
