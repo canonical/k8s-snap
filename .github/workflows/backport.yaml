@@ -77,7 +77,7 @@ jobs:
 
       - name: Label backports with automerge and approve
         env:
-          GH_TOKEN: ${{ secrets.BACKPORT_APPROVAL_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           CREATED_PULL_NUMBERS: ${{ steps.create_backports.outputs.created_pull_numbers }}
         run: |
           for pr_number in $CREATED_PULL_NUMBERS; do
