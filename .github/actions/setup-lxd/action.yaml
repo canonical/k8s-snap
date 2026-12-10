@@ -1,0 +1,144 @@
+name: Setup LXD
+description: Install and configure LXD on the runner with retries on transient snapd failures.
+
+inputs:
+  channel:
+    description: Snap channel to install LXD from.
+    required: false
+    default: 'latest/candidate'
+  group:
+    description: Name of the group that will have access to LXD.
+    required: false
+    default: 'adm'
+  preseed:
+    description: Preseed to use when initialising LXD.
+    required: false
+    default: ''
+  bridges:
+    description: Comma-separated list of LXD bridges to allow through the firewall.
+    required: false
+    default: 'lxdbr0'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Install/refresh LXD snap
+      shell: bash
+      env:
+        INPUTS_CHANNEL: ${{ inputs.channel }}
+      run: |
+        set -x
+        in_flight='/^[0-9]+/ {if ($2 == "Do" || $2 == "Doing" || $2 == "Abort" || $2 == "Undo" || $2 == "Undoing") print $1, $2}'
+        max_attempts=3
+
+        for attempt in $(seq 1 "${max_attempts}"); do
+          if snap list lxd >/dev/null 2>&1; then
+            cmd=(sudo timeout -k 30s 10m snap refresh lxd --channel="${INPUTS_CHANNEL}")
+          else
+            cmd=(sudo timeout -k 30s 10m snap install lxd --channel="${INPUTS_CHANNEL}")
+          fi
+
+          if "${cmd[@]}"; then
+            exit 0
+          fi
+
+          if [ "${attempt}" -eq "${max_attempts}" ]; then
+            echo "::error::Failed to install/refresh LXD snap after ${max_attempts} attempts"
+            snap changes || true
+            exit 1
+          fi
+
+          echo "Attempt ${attempt}/${max_attempts} failed, resetting snapd before retry..."
+          sudo systemctl daemon-reload || true
+          sudo systemctl stop snapd.service snapd.socket || true
+          sudo systemctl start snapd.socket snapd.service || true
+
+          for _ in $(seq 1 15); do
+            if out=$(snap changes 2>/dev/null); then
+              for id in $(printf '%s\n' "${out}" | awk '/^[0-9]+/ {if ($2 == "Do" || $2 == "Doing") print $1}'); do
+                echo "Aborting in-flight snap change ${id}..."
+                sudo snap abort "${id}" || true
+              done
+              break
+            fi
+            sleep 1
+          done
+
+          echo "Waiting for in-flight snap changes to settle..."
+          for i in $(seq 1 36); do
+            if ! out=$(snap changes 2>/dev/null); then
+              echo "snapd not ready yet (${i}/36)..."
+              sleep 5
+              continue
+            fi
+            changes=$(printf '%s\n' "${out}" | awk "${in_flight}")
+            if [ -z "${changes}" ]; then
+              echo "All snap changes settled."
+              break
+            fi
+            echo "Still in progress (${i}/36): ${changes}"
+            sleep 5
+          done
+          snap changes || true
+        done
+
+    - name: Set up permissions for socket
+      shell: bash
+      env:
+        INPUTS_GROUP: ${{ inputs.group }}
+      run: |
+        # Wait only for active states; terminal Error changes remain in snap changes history.
+        in_flight='/^[0-9]+/ {if ($2 == "Do" || $2 == "Doing" || $2 == "Abort" || $2 == "Undo" || $2 == "Undoing") print $1, $2}'
+        settled=false
+        for i in $(seq 1 300); do
+          if out=$(snap changes lxd 2>/dev/null); then
+            changes=$(printf '%s\n' "${out}" | awk "${in_flight}")
+            if [ -z "${changes}" ]; then
+              settled=true
+              break
+            fi
+            echo "Waiting for snap changes on LXD to finish (${i}/300): ${changes}"
+          else
+            echo "Waiting for snapd to respond (${i}/300)..."
+          fi
+          sleep 1
+        done
+        if [ "${settled}" != "true" ]; then
+          echo "::error::Timed out waiting for in-flight LXD snap changes to finish"
+          snap changes lxd || true
+          exit 1
+        fi
+        sudo snap set lxd "daemon.group=${INPUTS_GROUP}"
+
+    - name: Initialise LXD
+      shell: bash
+      env:
+        INPUT_PRESEED: ${{ inputs.preseed }}
+      run: |
+        sudo lxd waitready --timeout=300
+        if [[ "${INPUT_PRESEED}" == "" ]]; then
+          sudo lxd init --auto
+          sudo lxc config set images.compression_algorithm none
+        else
+          sudo lxd init --preseed <<< "${INPUT_PRESEED}"
+        fi
+
+    - name: Configure firewall
+      shell: bash
+      env:
+        INPUTS_BRIDGES: ${{ inputs.bridges }}
+      run: |
+        set -x
+        IFS=',' read -ra bridges <<< "${INPUTS_BRIDGES}"
+        for i in "${bridges[@]}"; do
+          bridge=$(echo "$i" | xargs)
+          [ -z "${bridge}" ] && continue
+          if sudo iptables -nL DOCKER-USER; then
+            sudo iptables -I DOCKER-USER -i "$bridge" -j ACCEPT
+            sudo iptables -I DOCKER-USER -o "$bridge" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+          fi
+          if sudo ip6tables -nL DOCKER-USER; then
+            sudo ip6tables -I DOCKER-USER -i "$bridge" -j ACCEPT
+            sudo ip6tables -I DOCKER-USER -o "$bridge" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+          fi
+        done
