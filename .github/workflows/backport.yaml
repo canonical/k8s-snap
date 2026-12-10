@@ -1,7 +1,7 @@
 name: Backport merged pull request
 on:
-  pull_request_target:
-    types: [closed]
+  push:
+    branches: [main]
   issue_comment:
     types: [created]
 
@@ -17,15 +17,15 @@ jobs:
       contents: write
       pull-requests: write # so it can create pull requests
 
-    # Only run in the upstream repository when a pull request is merged
-    # or when a comment containing `/backport` is created by a maintainer
-    # (OWNER/MEMBER/COLLABORATOR) other than cdkbot (user ID 99445902).
+    # Only run in the upstream repository on a push to main (which only happens through a
+    # merge, since main is protected) or when a comment containing `/backport` is created
+    # by a maintainer (OWNER/MEMBER/COLLABORATOR) other than cdkbot (user ID 99445902).
+    # This uses push rather than pull_request_target: by the time a commit lands on main
+    # it's already trusted, so GitHub's default pull_request_target block never applies here.
     if: >
       github.repository == 'canonical/k8s-snap' && (
+        github.event_name == 'push' ||
         (
-          github.event_name == 'pull_request_target' &&
-          github.event.pull_request.merged
-        ) || (
           github.event_name == 'issue_comment' &&
           github.event.issue.pull_request &&
           github.event.comment.user.id != 99445902 &&
@@ -39,8 +39,18 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Resolve merged pull request for this push
+        if: github.event_name == 'push'
+        id: resolve_pr
+        env:
+          GH_TOKEN: ${{ secrets.BOT_TOKEN }}
+        run: |
+          pull_number=$(gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" --jq '.[0].number // empty')
+          echo "pull_number=$pull_number" >> "$GITHUB_OUTPUT"
+
       - name: Create backport pull requests
         id: create_backports
+        if: github.event_name == 'issue_comment' || steps.resolve_pr.outputs.pull_number != ''
         # v3.2.0
         uses: korthout/backport-action@436145e922f9561fc5ea157ff406f21af2d6b363
         with:
@@ -57,6 +67,7 @@ jobs:
           github_token: ${{ secrets.BOT_TOKEN }}
           github_workspace: ${{ github.workspace }}
           label_pattern: ^backport ([^ ]+)$
+          source_pr_number: ${{ steps.resolve_pr.outputs.pull_number }}
           merge_commits: fail
           pull_description: |-
             # Description
