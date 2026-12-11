@@ -82,19 +82,25 @@ sudo k8s kubectl get pod -n kube-system -l k8s-app=cilium
 This lists one Cilium pod per node. For example, on a multi-node cluster, the output may look like this:
 
 <!-- SPREAD SKIP -->
+
 ```
 NAME           READY   STATUS    RESTARTS      AGE
 cilium-l7mpd   1/1     Running   1 (58m ago)   2d14h
 cilium-v4c7m   1/1     Running   1 (58m ago)   44h
 ```
+
 <!-- SPREAD SKIP END -->
 
 Once you have a pod name, replace `<cilium-pod-name>` in the following command to see Cilium's status:
+
+<!-- SPREAD SKIP -->
 
 ```
 sudo k8s kubectl exec -it <cilium-pod-name> -n kube-system -c cilium-agent \
   -- cilium status
 ```
+
+<!-- SPREAD SKIP END -->
 
 <!-- SPREAD
 CILIUM_POD=$(sudo k8s kubectl get pod -n kube-system -l k8s-app=cilium -o jsonpath='{.items[0].metadata.name}')
