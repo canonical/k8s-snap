@@ -222,8 +222,8 @@ function collect_network_diagnostics {
   fi
 
   if command -v conntrack &>/dev/null; then
-    conntrack -L &>"$INSPECT_DUMP/conntrack-table.log" || true
-    conntrack -S &>"$INSPECT_DUMP/conntrack-stats.log" || true
+    run_with_timeout "conntrack -L 2>&1 | awk -v max=10000 'NR <= max { print; next } { printf \"[truncated after %d lines]\\n\", max; exit }' >\"$INSPECT_DUMP/conntrack-table.log\"" || true
+    run_with_timeout "conntrack -S &>\"$INSPECT_DUMP/conntrack-stats.log\"" || true
   fi
 
   if command -v nstat &>/dev/null; then
@@ -233,9 +233,7 @@ function collect_network_diagnostics {
 
 function collect_cilium_diagnostics {
   local cilium_pod
-  cilium_pod=$(k8s kubectl get pod -n kube-system -l k8s-app=cilium \
-    --field-selector "spec.nodeName=$(hostname)" \
-    -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+  cilium_pod=$(run_with_timeout "k8s kubectl get pod -n kube-system -l k8s-app=cilium --field-selector \"spec.nodeName=\$(hostname)\" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null")
 
   if [ -z "$cilium_pod" ]; then
     log_info "No local Cilium pod found, skipping Cilium diagnostics"
