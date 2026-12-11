@@ -215,14 +215,8 @@ function collect_network_diagnostics {
   ss -plntu &>"$INSPECT_DUMP/ss-plntu.log" || true
   grep -Ei "^(HTTP_PROXY|HTTPS_PROXY|NO_PROXY)=" /etc/environment > "$INSPECT_DUMP/proxy_in_etc_environment"
 
-  # iptables-save/iptables-legacy-save only ever show the rules for the
-  # backend they were built against, and both `iptables.log` and
-  # `iptables-legacy.log` above can end up byte-identical if the "iptables"
-  # alternative on this host resolves to the legacy backend. `nft list
-  # ruleset` is the only view that reflects the actual netfilter state
-  # regardless of which backend (legacy or nf_tables) owns it, which matters
-  # a lot when diagnosing conflicts with other software (e.g. Docker) that
-  # manages its own nftables/iptables rules.
+  # iptables-save only dumps its configured backend; nft captures the full
+  # nf_tables ruleset, including native rules from tools like Docker.
   if command -v nft &>/dev/null; then
     nft list ruleset &>"$INSPECT_DUMP/nft-ruleset.log" || true
   fi
@@ -249,8 +243,7 @@ function collect_cilium_diagnostics {
   fi
 
   log_info "Copy Cilium drop/trace monitor sample to the final report tarball"
-  # `cilium monitor` streams forever, so this is bounded to a short sample
-  # window rather than the usual command timeout.
+  # cilium-dbg monitor streams forever, so cap it to a short sample.
   timeout 10s k8s kubectl exec "$cilium_pod" -n kube-system -c cilium-agent -- \
     cilium-dbg monitor --type drop --type trace &>"$INSPECT_DUMP/cilium-monitor.log" || true
 }
