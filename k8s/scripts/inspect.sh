@@ -75,6 +75,11 @@ function run_with_timeout {
   return $exit_code
 }
 
+function limit_lines {
+  local max_lines="$1"
+  awk -v max="$max_lines" 'NR <= max { print; next } { printf "[truncated after %d lines]\n", max; exit }'
+}
+
 function is_service_active {
   local service
   service=$1
@@ -206,14 +211,56 @@ function collect_network_diagnostics {
   log_info "Copy network diagnostics to the final report tarball"
   ip a &>"$INSPECT_DUMP/ip-a.log" || true
   ip r &>"$INSPECT_DUMP/ip-r.log" || true
-  iptables-save &>"$INSPECT_DUMP/iptables.log" || true
-  iptables-legacy-save &>"$INSPECT_DUMP/iptables-legacy.log" || true
+  iptables-save -c &>"$INSPECT_DUMP/iptables.log" || true
+  iptables-legacy-save -c &>"$INSPECT_DUMP/iptables-legacy.log" || true
   ss -plnt &>"$INSPECT_DUMP/ss-plnt.log" || true
 
-  ip6tables-save &>"$INSPECT_DUMP/iptables6.log" || true
-  ip6tables-legacy-save &>"$INSPECT_DUMP/iptables6-legacy.log" || true
+  ip6tables-save -c &>"$INSPECT_DUMP/iptables6.log" || true
+  ip6tables-legacy-save -c &>"$INSPECT_DUMP/iptables6-legacy.log" || true
   ss -plntu &>"$INSPECT_DUMP/ss-plntu.log" || true
   grep -Ei "^(HTTP_PROXY|HTTPS_PROXY|NO_PROXY)=" /etc/environment > "$INSPECT_DUMP/proxy_in_etc_environment"
+
+  # iptables-save only dumps its configured backend; nft captures the full
+  # nf_tables ruleset, including native rules from tools like Docker.
+  if command -v nft &>/dev/null; then
+    nft list ruleset &>"$INSPECT_DUMP/nft-ruleset.log" || true
+  fi
+
+  if command -v conntrack &>/dev/null; then
+    run_with_timeout "conntrack -L 2>&1" | limit_lines 10000 >"$INSPECT_DUMP/conntrack-table.log" || true
+    run_with_timeout "conntrack -S" &>"$INSPECT_DUMP/conntrack-stats.log" || true
+  fi
+
+  if command -v nstat &>/dev/null; then
+    nstat -az &>"$INSPECT_DUMP/nstat.log" || true
+  fi
+}
+
+function collect_cilium_diagnostics {
+  local node_name=""
+  if [ -f /var/snap/k8s/common/args/kubelet ]; then
+    node_name=$(sed -nE 's/^[[:space:]]*--hostname-override[=[:space:]]+["'\'']?([^"'\''[:space:]]+)["'\'']?[[:space:]]*$/\1/p' /var/snap/k8s/common/args/kubelet | tail -n 1)
+  fi
+  if [ -z "$node_name" ]; then
+    node_name=$(run_with_timeout "k8s local-node-status --output-format yaml 2>/dev/null" | sed -nE 's/^name:[[:space:]]*["'\'']?([^"'\''[:space:]]+)["'\'']?[[:space:]]*$/\1/p' | head -n 1)
+  fi
+  if [ -z "$node_name" ]; then
+    node_name=$(hostname)
+  fi
+
+  local cilium_pod
+  cilium_pod=$(run_with_timeout 'k8s kubectl get pod -n kube-system -l k8s-app=cilium --field-selector "spec.nodeName=$1" -o "jsonpath={.items[0].metadata.name}" 2>/dev/null' _ "$node_name")
+
+  if [ -z "$cilium_pod" ]; then
+    log_info "No local Cilium pod found, skipping Cilium diagnostics"
+    return
+  fi
+
+  log_info "Copy Cilium drop/trace monitor sample to the final report tarball"
+  # cilium-dbg monitor streams forever, so cap both runtime and output size.
+  timeout 10s k8s kubectl exec "$cilium_pod" -n kube-system -c cilium-agent -- \
+    cilium-dbg monitor --type drop --type trace 2>&1 \
+    | limit_lines 10000 >"$INSPECT_DUMP/cilium-monitor.log" || true
 }
 
 function check_expected_services {
@@ -332,6 +379,9 @@ collect_k8s_diagnostics
 
 printf -- 'Collecting networking information\n'
 collect_network_diagnostics
+
+printf -- 'Collecting Cilium diagnostics\n'
+collect_cilium_diagnostics
 
 if [ -f "$TIMEOUT_LOG" ]; then
   timeout_count=$(wc -l <"$TIMEOUT_LOG")
