@@ -1,0 +1,185 @@
+schema: 2
+document:
+  kind: frame
+  title: Components inside the k8s snap
+  arrows:
+    - source: k8s_admin
+      target: kubectl
+      label:
+        - Manages
+        - cluster
+    - source: k8s_admin
+      target: k8sd
+      label:
+        - Configures
+        - cluster
+    - source: k8s_charm
+      target: k8sd
+      label:
+        - Orchestrates
+        - lifecycle
+    - source: cluster_datastore
+      target: k8sd
+      start_arrow: true
+      label: Config
+    - source: k8sd
+      target: kubectl
+      label: Kubeconfig
+    - source: kubectl
+      target: core_components
+      label:
+        - Sends API
+        - requests
+    - source: k8sd
+      target: core_components
+      label:
+        - Configures
+        - services
+    - source: k8sd
+      target: container_runtime
+      label:
+        - Configures
+        - runtime
+    - source: k8s_datastore
+      target: core_components
+      start_arrow: true
+      label: Cluster state
+    - source: core_components
+      target: container_runtime
+      label: Uses
+    - source: k8s_datastore
+      target: external_datastore
+      label:
+        - May be
+        - replaced by
+      style: dashed
+    - source: container_runtime
+      target: hosted_workloads
+      label: Runs
+    - source: k8s_user
+      target: hosted_workloads
+      label:
+        - Accesses via
+        - NodePort, Ingress,
+        - or load balancer
+  root:
+    id: page
+    padding: 24
+    direction: vertical
+    align: top-left
+    children:
+      - id: top_actors
+        direction: horizontal
+        align: top-left
+        children:
+          - id: k8s_admin
+            width: 392
+            sizing_w: fixed
+            heading: K8s admin
+            icon: Admin.svg
+            label:
+              - Configures and manages cluster
+          - id: k8s_charm
+            width: 248
+            sizing_w: fixed
+            heading: K8s charm
+            label:
+              - Orchestrates
+              - cluster lifecycle
+      - id: k8s_snap
+        level: 2
+        heading: k8s snap
+        direction: vertical
+        align: top-left
+        children:
+          - id: snap_top_row
+            direction: horizontal
+            align: top-left
+            children:
+              - id: kubectl
+                width: 184
+                sizing_w: fixed
+                heading: Kubectl
+                label:
+                  - CLI client for
+                  - cluster operations
+              - id: k8sd
+                width: 280
+                sizing_w: fixed
+                heading: K8sd
+                label:
+                  - Operations daemon
+                  - (CLI and HTTP API)
+              - id: cluster_datastore
+                width: 184
+                sizing_w: fixed
+                heading: Cluster datastore
+                label:
+                  - Dqlite config store
+                  - via Microcluster
+          - id: snap_mid_row
+            sizing_w: fill
+            direction: horizontal
+            align: top-left
+            children:
+              - id: core_components
+                width: 480
+                sizing_w: fixed
+                heading: Kubernetes core components
+                label:
+                  - API server, kubelet, kube-proxy, scheduler,
+                  - controllers, and core workloads
+              - id: container_runtime
+                sizing_w: fill
+                heading: Container runtime
+                label:
+                  - containerd
+          - id: k8s_datastore
+            width: 208
+            sizing_w: fixed
+            heading: Kubernetes datastore
+            label:
+              - etcd for
+              - cluster state
+      - id: bottom_row
+        direction: horizontal
+        align: top-left
+        children:
+          - id: external_datastore
+            width: 208
+            sizing_w: fixed
+            heading: External datastore
+            label:
+              - External etcd or
+              - client datastore
+          - id: connection_legend
+            component: line-legend
+            entries:
+              - id: active_flow
+                label: Default link
+                style: solid
+              - id: optional_replacement
+                label: Optional replacement
+                style: dashed
+          - id: workload_col
+            direction: vertical
+            align: top-left
+            children:
+              - id: hosted_workloads
+                width: 240
+                sizing_w: fixed
+                heading: Hosted workloads
+                label:
+                  - User applications
+                  - running in the cluster
+              - id: k8s_user
+                width: 240
+                sizing_w: fixed
+                heading: K8s user
+                icon: User.svg
+                label:
+                  - Consumes hosted
+                  - workloads
+layout:
+  engine: v3
+  engines: {}

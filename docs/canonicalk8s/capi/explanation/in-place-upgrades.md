@@ -96,7 +96,9 @@ reconcile and takes necessary actions to successfully complete an
 in-place upgrade. The following diagram shows the flow of the in-place 
 upgrade of a single machine:
 
-![Diagram][img-single-machine]
+```{figure} /assets/diagrams/in-place-upgrade-single-machine.svg
+   :alt: The admin annotates the Machine object with upgrade-to. The single machine upgrade controller sets status in-progress, upgrades the actual machine, and once it succeeds annotates the Machine with status done and the release.
+```
 
 ### Machine Upgrade Process
 
@@ -105,7 +107,9 @@ interact with the cluster. The single machine upgrader calls the
 `/snap/refresh` endpoint on the machine to trigger the upgrade 
 process while checking `/snap/refresh-status` periodically. 
 
-![Diagram][img-k8sd-call]
+```{figure} /assets/diagrams/in-place-upgrade-k8sd-call.svg
+   :alt: The single machine upgrade controller sends POST /snap/refresh to k8sd on the machine, then polls GET /snap/refresh-status until k8sd returns the status.
+```
 
 ### In-place upgrades on large workload clusters
 
@@ -123,13 +127,9 @@ to the orchestrator by the single machine upgrader via annotations.
 
 The illustrated flow of orchestrated in-place upgrades:
 
-![Diagram][img-orchestrated]
-
-<!-- IMAGES -->
-
-[img-single-machine]: https://assets.ubuntu.com/v1/1200f040-single-machine.png
-[img-k8sd-call]: https://assets.ubuntu.com/v1/518eb73a-k8sd-call.png
-[img-orchestrated]: https://assets.ubuntu.com/v1/8f302a00-orchestrated.png
+```{figure} /assets/diagrams/in-place-upgrade-orchestrated.svg
+   :alt: The admin annotates the MachineDeployment with upgrade-to. The orchestrated upgrade controller annotates each owned machine with upgrade-to, one at a time, waits for status done and the release, then annotates the MachineDeployment with status done and the release.
+```
 
 <!-- LINKS -->
 [1]: https://cluster-api.sigs.k8s.io/user/concepts#machine-immutability-in-place-update-vs-replace

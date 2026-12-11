@@ -116,13 +116,13 @@ the control plane nodes.
 
 ## {{product}} CAPI architecture diagram
 
-```{figure} ../../assets/capi-ck8s.svg
+```{figure} /assets/diagrams/capi-ck8s.svg
    :width: 100%
-   :alt: Deployment of components
+   :alt: The CAPI providers in the bootstrap (management) cluster generate secrets and bootstrap configuration, the infrastructure provider provisions the control plane and worker nodes of the workload cluster, and the user reaches the cluster endpoint with the kubeconfig.
 
    Deployment of components
 ```
 
 <!-- LINKS -->
 [provisioning how-to guide]: /capi/howto/provision.md
-[upstream docs around pivoting]: https://cluster-api.sigs.k8s.io/clusterctl/commands/move#pivot
+[upstream docs around pivoting]: https://cluster-api.sigs.k8s.io/reference/clusterctl/commands/move#pivot

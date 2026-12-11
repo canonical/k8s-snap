@@ -51,3 +51,8 @@ These run in CI against `ubuntu-24.04` via the `github-ci` adhoc backend.
 cd docs/canonicalk8s
 make html       # build locally (requires Python deps from requirements.txt)
 ```
+
+## Diagrams
+
+Diagrams are Diagram Generator YAML in `canonicalk8s/assets/diagrams/`, rendered to
+committed SVGs with `render.py`. Edit the YAML, never the SVG; see the README there.

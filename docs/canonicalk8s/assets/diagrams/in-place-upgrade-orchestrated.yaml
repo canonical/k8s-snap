@@ -1,0 +1,55 @@
+schema: 2
+document:
+  kind: sequence
+  title: Orchestrated in-place upgrade flow
+  root:
+    id: page
+    children: []
+  sequence:
+    participants:
+      - id: admin
+        kind: actor
+        label: Admin
+      - id: deployment
+        label: MachineDeployment
+      - id: controller
+        label:
+          - Orchestrated
+          - upgrade controller
+      - id: machine
+        label:
+          - Owned
+          - machine
+    messages:
+      - id: annotate_upgrade_to
+        from: admin
+        to: deployment
+        label:
+          - "1. Annotates"
+          - "upgrade-to: <release>"
+      - id: annotate_machine
+        from: controller
+        to: machine
+        label:
+          - "2. Annotates"
+          - "upgrade-to: <release>"
+      - id: machine_done
+        from: machine
+        to: controller
+        label:
+          - "3. status: done,"
+          - "release: <release>"
+      - id: annotate_done
+        from: controller
+        to: deployment
+        label:
+          - "4. Annotates status: done,"
+          - "release: <release>"
+    groups:
+      - id: one_by_one
+        label: For each machine, one at a time
+        startMessageId: annotate_machine
+        endMessageId: machine_done
+layout:
+  engine: sequence
+  engines: {}
