@@ -75,6 +75,11 @@ function run_with_timeout {
   return $exit_code
 }
 
+function limit_lines {
+  local max_lines="$1"
+  awk -v max="$max_lines" 'NR <= max { print; next } { printf "[truncated after %d lines]\n", max; exit }'
+}
+
 function is_service_active {
   local service
   service=$1
@@ -222,8 +227,8 @@ function collect_network_diagnostics {
   fi
 
   if command -v conntrack &>/dev/null; then
-    run_with_timeout "conntrack -L 2>&1 | awk -v max=10000 'NR <= max { print; next } { printf \"[truncated after %d lines]\\n\", max; exit }' >\"$INSPECT_DUMP/conntrack-table.log\"" || true
-    run_with_timeout "conntrack -S &>\"$INSPECT_DUMP/conntrack-stats.log\"" || true
+    run_with_timeout "conntrack -L 2>&1" | limit_lines 10000 >"$INSPECT_DUMP/conntrack-table.log" || true
+    run_with_timeout "conntrack -S" &>"$INSPECT_DUMP/conntrack-stats.log" || true
   fi
 
   if command -v nstat &>/dev/null; then
@@ -232,8 +237,19 @@ function collect_network_diagnostics {
 }
 
 function collect_cilium_diagnostics {
+  local node_name=""
+  if [ -f /var/snap/k8s/common/args/kubelet ]; then
+    node_name=$(sed -nE 's/^[[:space:]]*--hostname-override[=[:space:]]+["'\'']?([^"'\''[:space:]]+)["'\'']?[[:space:]]*$/\1/p' /var/snap/k8s/common/args/kubelet | tail -n 1)
+  fi
+  if [ -z "$node_name" ]; then
+    node_name=$(run_with_timeout "k8s local-node-status --output-format yaml 2>/dev/null" | sed -nE 's/^name:[[:space:]]*["'\'']?([^"'\''[:space:]]+)["'\'']?[[:space:]]*$/\1/p' | head -n 1)
+  fi
+  if [ -z "$node_name" ]; then
+    node_name=$(hostname)
+  fi
+
   local cilium_pod
-  cilium_pod=$(run_with_timeout "k8s kubectl get pod -n kube-system -l k8s-app=cilium --field-selector \"spec.nodeName=\$(hostname)\" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null")
+  cilium_pod=$(run_with_timeout 'k8s kubectl get pod -n kube-system -l k8s-app=cilium --field-selector "spec.nodeName=$1" -o "jsonpath={.items[0].metadata.name}" 2>/dev/null' _ "$node_name")
 
   if [ -z "$cilium_pod" ]; then
     log_info "No local Cilium pod found, skipping Cilium diagnostics"
@@ -241,9 +257,10 @@ function collect_cilium_diagnostics {
   fi
 
   log_info "Copy Cilium drop/trace monitor sample to the final report tarball"
-  # cilium-dbg monitor streams forever, so cap it to a short sample.
+  # cilium-dbg monitor streams forever, so cap both runtime and output size.
   timeout 10s k8s kubectl exec "$cilium_pod" -n kube-system -c cilium-agent -- \
-    cilium-dbg monitor --type drop --type trace &>"$INSPECT_DUMP/cilium-monitor.log" || true
+    cilium-dbg monitor --type drop --type trace 2>&1 \
+    | limit_lines 10000 >"$INSPECT_DUMP/cilium-monitor.log" || true
 }
 
 function check_expected_services {
