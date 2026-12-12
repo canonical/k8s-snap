@@ -73,12 +73,8 @@ jobs:
       matrix:
         os: ["ubuntu:22.04", "ubuntu:24.04", "ubuntu:26.04"]
         arch: ["amd64"]
-        # Only list a release's "/stable" channel once the store actually has a
-        # revision there. A freshly cut release-X.Y starts out at
-        # candidate/beta/edge and reaches stable later in its cycle; adding it
-        # here before promotion makes every job in this matrix fail every week
-        # with "no snap revision available as specified" until someone
-        # promotes it. Check with `snap info k8s` before adding a new entry.
+        # Only list a release's /stable channel once promoted in the store
+        # (check `snap info k8s`), otherwise downloads fail every week.
         channel:
           [
             "latest/edge",
