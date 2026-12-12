@@ -467,24 +467,31 @@ class _SemVerSegment:
 def _extract_package_segments(
     vulns: list[dict[str, Any]],
     queried_packages: set[tuple[str, str]],
-) -> list[_SemVerSegment]:
-    """Collect SEMVER affected segments for queried packages across aliased advisories."""
+) -> tuple[list[_SemVerSegment], bool]:
+    """Collect SEMVER affected segments and flag unresolved non-SEMVER affected records."""
     segments: list[_SemVerSegment] = []
+    has_unresolved = False
     for vuln in vulns:
         for affected in vuln.get("affected", []) or []:
             pkg = affected.get("package", {})
             key = (pkg.get("ecosystem", ""), pkg.get("name", ""))
             if key not in queried_packages:
                 continue
-            for rng in affected.get("ranges", []) or []:
+            ranges = affected.get("ranges", []) or []
+            saw_semver_range = False
+            for rng in ranges:
                 if rng.get("type") != "SEMVER":
+                    has_unresolved = True
                     continue
+                saw_semver_range = True
                 intro_bound: SemVer | None = None
                 for event in rng.get("events", []) or []:
                     if "introduced" in event:
                         if intro_bound is not None:
                             segments.append(_SemVerSegment(intro_bound, None, "open"))
                         intro_bound = _parse_osv_bound(str(event["introduced"]))
+                        if intro_bound is None:
+                            has_unresolved = True
                     elif "fixed" in event:
                         fixed_raw = str(event["fixed"])
                         fixed_sv = parse_semver(fixed_raw)
@@ -494,6 +501,8 @@ def _extract_package_segments(
                                     intro_bound, fixed_sv, "fixed", fixed_raw
                                 )
                             )
+                        elif intro_bound is not None:
+                            has_unresolved = True
                         intro_bound = None
                     elif "last_affected" in event:
                         last_sv = parse_semver(str(event["last_affected"]))
@@ -501,10 +510,14 @@ def _extract_package_segments(
                             segments.append(
                                 _SemVerSegment(intro_bound, last_sv, "last_affected")
                             )
+                        elif intro_bound is not None:
+                            has_unresolved = True
                         intro_bound = None
                 if intro_bound is not None:
                     segments.append(_SemVerSegment(intro_bound, None, "open"))
-    return segments
+            if not saw_semver_range:
+                has_unresolved = True
+    return segments, has_unresolved
 
 
 def _extract_fixed_versions(
@@ -513,7 +526,9 @@ def _extract_fixed_versions(
     queried_semver: SemVer,
 ) -> list[str]:
     """Return fixed versions that resolve all affected queried packages for queried_semver."""
-    segments = _extract_package_segments(vulns, queried_packages)
+    segments, has_unresolved = _extract_package_segments(vulns, queried_packages)
+    if has_unresolved:
+        return []
     enclosing = [seg for seg in segments if seg.contains(queried_semver)]
     candidates: dict[SemVer, str] = {}
     for seg in enclosing:

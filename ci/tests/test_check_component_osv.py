@@ -401,6 +401,47 @@ class CheckComponentOsvTests(unittest.TestCase):
         self.assertEqual(reports[0].fixable, [])
         self.assertEqual(len(reports[0].unfixed), 1)
 
+        non_semver_vulns = {
+            "GHSA-1111-2222-5555": {
+                "id": "GHSA-1111-2222-5555",
+                "aliases": ["CVE-2026-66666", "GO-2026-6666"],
+                "affected": [
+                    {
+                        "package": {"ecosystem": "Go", "name": "go.etcd.io/etcd/v3"},
+                        "ranges": [
+                            {
+                                "type": "SEMVER",
+                                "events": [
+                                    {"introduced": "3.6.0"},
+                                    {"fixed": "3.6.13"},
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            },
+            "GO-2026-6666": {
+                "id": "GO-2026-6666",
+                "aliases": ["CVE-2026-66666", "GHSA-1111-2222-5555"],
+                "affected": [
+                    {
+                        "package": {
+                            "ecosystem": "Go",
+                            "name": "go.etcd.io/etcd/server/v3",
+                        },
+                        "versions": ["3.6.6"],
+                    }
+                ],
+            },
+        }
+        reports = self.mod.check_components(
+            [spec],
+            lambda _q: [["GHSA-1111-2222-5555"], ["GO-2026-6666"]],
+            non_semver_vulns.__getitem__,
+        )
+        self.assertEqual(reports[0].fixable, [])
+        self.assertEqual(len(reports[0].unfixed), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
