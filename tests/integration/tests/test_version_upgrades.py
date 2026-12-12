@@ -533,6 +533,9 @@ def _wait_for_upgrades_completed(instance: harness.Instance) -> None:
 
 @pytest.mark.node_count(6)
 @pytest.mark.skipif(
+    config.SUBSTRATE == "multipass", reason="runner size too small on multipass"
+)
+@pytest.mark.skipif(
     not config.SNAP,
     reason="Feature upgrades require a local snap file",
 )
