@@ -393,6 +393,45 @@ def _post_bot(
         raise SystemExit(2)
 
 
+def _fetch_last_post_id(server: str, token: str, channel_id: str) -> str:
+    """Return the ID of the most recent post in a channel, to thread a reply under."""
+    req = Request(
+        f"{server.rstrip('/')}/api/v4/channels/{channel_id}/posts?page=0&per_page=1",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    try:
+        with urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except (HTTPError, URLError) as e:
+        print(f"Error fetching last post: {e}", file=sys.stderr)
+        raise SystemExit(2)
+    post_order = data.get("order", [])
+    if not post_order:
+        print("Error: no post found for threading", file=sys.stderr)
+        raise SystemExit(2)
+    return post_order[0]
+
+
+def post_summary_and_thread_details(
+    webhook: str,
+    summary_payload: Dict[str, Any],
+    server: str,
+    token: str,
+    channel_id: str,
+    details_text: str,
+) -> None:
+    """
+    Post a concise summary via webhook, then thread the full details as a bot reply.
+
+    Shared by every CI notification (nightly test results, security triage):
+    the webhook post stays short, the bot-authored reply carries the tables
+    that would otherwise blow past Mattermost's per-post size limits.
+    """
+    post_webhook(webhook, summary_payload)
+    root_id = _fetch_last_post_id(server, token, channel_id)
+    _post_bot(server, token, channel_id, details_text, root_id=root_id)
+
+
 def cmd_results_message(args: argparse.Namespace) -> int:
     """Command to post CI results summary via webhook and details as bot-threaded comment."""
     entries = _load_flattened_json(args.file)
@@ -419,26 +458,8 @@ def cmd_results_message(args: argparse.Namespace) -> int:
         )
         return 2
 
-    # Post summary via webhook
     summary_payload = _build_summary_payload(channel_id, entries, title, color)
-    post_webhook(webhook, summary_payload)
-
-    # Fetch last post ID for threading
-    req = Request(
-        f"{server.rstrip('/')}/api/v4/channels/{channel_id}/posts?page=0&per_page=1",
-        headers={"Authorization": f"Bearer {token}"},
+    post_summary_and_thread_details(
+        webhook, summary_payload, server, token, channel_id, details_text
     )
-    try:
-        with urlopen(req, timeout=20) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            post_order = data.get("order", [])
-            if not post_order:
-                print("Error: no post found for threading", file=sys.stderr)
-                return 2
-            root_id = post_order[0]
-    except (HTTPError, URLError) as e:
-        print(f"Error fetching last post: {e}", file=sys.stderr)
-        return 2
-
-    _post_bot(server, token, channel_id, details_text, root_id=root_id)
     return 0

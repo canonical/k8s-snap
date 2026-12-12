@@ -40,6 +40,16 @@ jobs:
               with:
                   python-version: "3.12"
 
+            - name: Install tox
+              uses: $/.github/actions/retry-command
+              with:
+                  timeout_minutes: 5
+                  max_attempts: 5
+                  retry_wait_seconds: 5
+                  command: |
+                      sudo apt-get update
+                      sudo apt-get install -y tox
+
             - name: Restore triage state
               uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
@@ -48,9 +58,12 @@ jobs:
                   restore-keys: security-triage-state-v2-
 
             - name: Run security triage
+              working-directory: ci/
               env:
                   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
                   MATTERMOST_BOT_WEBHOOK_URL: ${{ secrets.MATTERMOST_BOT_WEBHOOK_URL }}
+                  MATTERMOST_BOT_TOKEN: ${{ secrets.MATTERMOST_BOT_TOKEN }}
+                  MATTERMOST_SERVER: ${{ secrets.MATTERMOST_SERVER }}
                   # Kubernetes CI Night's watch channel
                   MATTERMOST_CHANNEL_ID: "4axiydhyxfr8px4phe9d5wgx7w"
                   STATE_FILE: /tmp/security-triage-state.json
@@ -64,4 +77,4 @@ jobs:
                   else
                     flags=()
                   fi
-                  python3 ci/k8s-ci.py security triage --state-file "$STATE_FILE" "${flags[@]}"
+                  tox -e k8s-ci -- security triage --state-file "$STATE_FILE" "${flags[@]}"

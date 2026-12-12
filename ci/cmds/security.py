@@ -5,11 +5,13 @@
 Security subcommands for ``k8s-ci``.
 
 ``security triage`` fetches open code scanning alerts across the default and
-release branches, tracks new vs known alerts between runs, and posts a triage
-summary to Mattermost via incoming webhook. The report replaces manual triage
-on the GitHub security page.
+release branches, tracks new vs known alerts between runs, and posts a short
+triage summary to Mattermost via incoming webhook, threading the full
+new/known/resolved tables as a bot reply underneath. The report replaces
+manual triage on the GitHub security page.
 
-Requires ``gh`` authenticated with a token that can read code scanning alerts.
+Requires ``gh`` authenticated with a token that can read code scanning alerts,
+plus a Mattermost bot token and server URL to thread the details reply.
 """
 
 import argparse
@@ -24,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from cmds.github import gh_api
-from cmds.mattermost import post_webhook
+from cmds.mattermost import post_summary_and_thread_details
 
 DEFAULT_BRANCH = "main"
 RELEASE_BRANCH = re.compile(r"release-(\d+)\.(\d+)")
@@ -72,6 +74,8 @@ def add_security_cmds(parser: argparse.ArgumentParser) -> None:
         "-w",
         help="Incoming webhook URL (or MATTERMOST_BOT_WEBHOOK_URL)",
     )
+    p.add_argument("--server", help="Server URL (or MATTERMOST_SERVER)")
+    p.add_argument("--bot-token", help="Bot token (or MATTERMOST_BOT_TOKEN)")
     p.add_argument(
         "--channel-id", help="Channel ID to post to (or MATTERMOST_CHANNEL_ID)"
     )
@@ -126,7 +130,7 @@ def _normalize_severity(rule: dict[str, Any]) -> str:
     if sev:
         return sev.lower()
     raw = rule.get("severity", "none").lower()
-    return {"error": "high", "warning": "medium", "note": "note"}.get(raw, "none")
+    return {"error": "high", "warning": "medium", "note": "unrated"}.get(raw, "none")
 
 
 def _description_from_rule(rule: dict[str, Any]) -> str:
@@ -203,9 +207,8 @@ def fetch_code_scanning_alerts(repo: str) -> list[dict[str, Any]]:
     alerts = []
     for number, raw in raw_alerts.items():
         alert = _parse_alert(repo, raw)
-        if alert["severity"] != "note":
-            alert["branches"] = compact_branches(seen_on[number], branches)
-            alerts.append(alert)
+        alert["branches"] = compact_branches(seen_on[number], branches)
+        alerts.append(alert)
     return alerts
 
 
@@ -313,7 +316,6 @@ def _render_resolved_section(
 
 def _assemble_text(
     repo: str,
-    header_line: str,
     new_rows: list[str],
     has_new: bool,
     is_first_run: bool,
@@ -325,7 +327,7 @@ def _assemble_text(
     known_tool_limit: int,
     resolved_limit: int,
 ) -> str:
-    lines = [header_line, ""]
+    lines: list[str] = []
     if has_new:
         lines.append("### 🆕 NEW — needs attention")
         if new_limit > 0:
@@ -360,7 +362,6 @@ def _assemble_text(
 
 def _fit_message_text(
     repo: str,
-    header_line: str,
     new_rows: list[str],
     has_new: bool,
     is_first_run: bool,
@@ -381,7 +382,6 @@ def _fit_message_text(
     ) -> str:
         return _assemble_text(
             repo,
-            header_line,
             new_rows,
             has_new,
             is_first_run,
@@ -411,15 +411,63 @@ def _fit_message_text(
     return _bisect_limit(new_limit, lambda nl: render(nl=nl, ktl=0, rl=0))
 
 
-def build_message(
+def build_summary_payload(
+    repo: str,
+    all_alerts: list[dict[str, Any]],
+    new_ids: set[str],
+    resolved_ids: set[str],
+) -> dict[str, Any]:
+    """Build the concise Mattermost webhook summary; full detail is threaded separately."""
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    total = len(all_alerts)
+    n_new = len(new_ids)
+    n_resolved = len(resolved_ids)
+    n_critical = sum(1 for a in all_alerts if a["severity"].lower() == "critical")
+    n_high = sum(1 for a in all_alerts if a["severity"].lower() == "high")
+
+    header_line = (
+        f"📊 **{total}** open"
+        + (f" · 🆕 **{n_new}** new" if n_new else "")
+        + (f" · ✅ **{n_resolved}** resolved" if n_resolved else "")
+        + (f" · 🔥 {n_critical} critical" if n_critical else "")
+        + (f" · 🔴 {n_high} high" if n_high else "")
+    )
+    alerts_url = f"https://github.com/{repo}/security/code-scanning"
+    text = f"{header_line} · [View alerts]({alerts_url})"
+
+    if n_critical > 0:
+        color = "#FF0000"
+        status_emoji = "🚨"
+    elif n_high > 0 or n_new:
+        color = "#FFA500"
+        status_emoji = "⚠️"
+    else:
+        color = "#36A64F"
+        status_emoji = "✅"
+
+    return {
+        "attachments": [
+            {
+                "fallback": f"Security Triage {today}: {total} alerts, {n_new} new, {n_resolved} resolved",
+                "title": f"{status_emoji} Security Triage — {today}",
+                "text": text,
+                "color": color,
+            }
+        ]
+    }
+
+
+def build_details_message(
     repo: str,
     all_alerts: list[dict[str, Any]],
     new_ids: set[str],
     resolved_ids: set[str],
     is_first_run: bool,
-) -> dict[str, Any]:
-    """Build the full Mattermost webhook payload with new/known/resolved sections."""
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+) -> str:
+    """Build the NEW/KNOWN/RESOLVED tables posted as the threaded bot reply."""
+    if not all_alerts:
+        return "_No open alerts._"
 
     new_alerts = sorted(
         (a for a in all_alerts if a["id"] in new_ids), key=severity_sort_key
@@ -442,51 +490,16 @@ def build_message(
             )
         )
 
-    total = len(all_alerts)
-    n_new = len(new_alerts)
-    n_resolved = len(resolved_ids)
-    n_critical = sum(1 for a in all_alerts if a["severity"].lower() == "critical")
-    n_high = sum(1 for a in all_alerts if a["severity"].lower() == "high")
-
-    header_line = (
-        f"📊 **{total}** open"
-        + (f" · 🆕 **{n_new}** new" if n_new else "")
-        + (f" · ✅ **{n_resolved}** resolved" if n_resolved else "")
-        + (f" · 🔥 {n_critical} critical" if n_critical else "")
-        + (f" · 🔴 {n_high} high" if n_high else "")
-    )
     new_rows = [format_alert_row(a) for a in new_alerts[:MAX_NEW_ROWS]]
-    text = _fit_message_text(
+    return _fit_message_text(
         repo,
-        header_line,
         new_rows,
         bool(new_alerts),
         is_first_run,
         tool_groups,
         sorted(resolved_ids),
-        total,
+        len(all_alerts),
     )
-
-    if n_critical > 0 or any(a["severity"].lower() == "critical" for a in new_alerts):
-        color = "#FF0000"
-        status_emoji = "🚨"
-    elif n_high > 0 or new_alerts:
-        color = "#FFA500"
-        status_emoji = "⚠️"
-    else:
-        color = "#36A64F"
-        status_emoji = "✅"
-
-    return {
-        "attachments": [
-            {
-                "fallback": f"Security Triage {today}: {total} alerts, {n_new} new, {n_resolved} resolved",
-                "title": f"{status_emoji} Security Triage — {today}",
-                "text": text,
-                "color": color,
-            }
-        ]
-    }
 
 
 def _severity_summary(alerts: list[dict[str, Any]]) -> str:
@@ -507,11 +520,15 @@ def _severity_summary(alerts: list[dict[str, Any]]) -> str:
 def cmd_triage(args: argparse.Namespace) -> int:
     """Fetch open alerts and post the triage summary when anything changed."""
     webhook = args.webhook or os.environ.get("MATTERMOST_BOT_WEBHOOK_URL")
+    server = args.server or os.environ.get("MATTERMOST_SERVER")
+    token = args.bot_token or os.environ.get("MATTERMOST_BOT_TOKEN")
     channel_id = args.channel_id or os.environ.get("MATTERMOST_CHANNEL_ID")
 
-    if not webhook and not args.dry_run:
+    if not args.dry_run and not (webhook and server and token and channel_id):
         print(
-            "Error: --webhook or MATTERMOST_BOT_WEBHOOK_URL required", file=sys.stderr
+            "Error: --webhook, --server, --bot-token, and --channel-id "
+            "(or their env vars) are required",
+            file=sys.stderr,
         )
         return 1
 
@@ -543,16 +560,26 @@ def cmd_triage(args: argparse.Namespace) -> int:
             )
         return 0
 
-    payload = build_message(args.repo, all_alerts, new_ids, resolved_ids, is_first_run)
+    summary_payload = build_summary_payload(
+        args.repo, all_alerts, new_ids, resolved_ids
+    )
+    details_text = build_details_message(
+        args.repo, all_alerts, new_ids, resolved_ids, is_first_run
+    )
 
     if channel_id:
-        payload["channel_id"] = channel_id
+        summary_payload["channel_id"] = channel_id
 
     if args.dry_run:
-        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        print("=== SUMMARY ===")
+        print(json.dumps(summary_payload, indent=2, ensure_ascii=False))
+        print("=== DETAILS ===")
+        print(details_text)
         return 0
 
-    post_webhook(webhook, payload)
+    post_summary_and_thread_details(
+        webhook, summary_payload, server, token, channel_id, details_text
+    )
     print("Posted to Mattermost successfully.", file=sys.stderr)
     # Save state only after a successful post so a delivery failure does not
     # suppress the delta notification on the next run.

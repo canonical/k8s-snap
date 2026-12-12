@@ -2,6 +2,7 @@
 # Copyright 2026 Canonical, Ltd.
 #
 import argparse
+import contextlib
 import io
 import json
 import sys
@@ -261,6 +262,77 @@ class MattermostDetailsTablesTests(unittest.TestCase):
 
         self.assertEqual(ctx.exception.code, 2)
         self.assertIn("Post message exceeds 16383 chars", stderr.getvalue())
+
+    def test_post_summary_and_thread_details_posts_webhook_then_threads_reply(self):
+        """The shared helper used by both nightly and security notifications:
+        post the short summary via webhook, look up the post it just created,
+        then thread the full details as a bot reply under it."""
+        calls: list[tuple[str, dict]] = []
+
+        def fake_urlopen(req, timeout=20):
+            calls.append((req.full_url, json.loads(req.data) if req.data else None))
+            if req.full_url.endswith("/posts?page=0&per_page=1"):
+                body = io.BytesIO(json.dumps({"order": ["root-post-id"]}).encode())
+            elif req.full_url.endswith("/api/v4/posts"):
+                body = io.BytesIO(json.dumps({"id": "reply-post-id"}).encode())
+            else:
+                body = io.BytesIO(b"ok")
+            return contextlib.nullcontext(body)
+
+        summary_payload = {"attachments": [{"text": "short summary"}]}
+        with patch("cmds.mattermost.urlopen", side_effect=fake_urlopen):
+            mattermost.post_summary_and_thread_details(
+                "https://chat.example.com/hooks/abc",
+                summary_payload,
+                "https://chat.example.com",
+                "tok",
+                "chan-1",
+                "full detail text",
+            )
+
+        urls = [url for url, _ in calls]
+        self.assertEqual(
+            urls,
+            [
+                "https://chat.example.com/hooks/abc",
+                "https://chat.example.com/api/v4/channels/chan-1/posts?page=0&per_page=1",
+                "https://chat.example.com/api/v4/posts",
+            ],
+        )
+        webhook_body = calls[0][1]
+        self.assertEqual(webhook_body, summary_payload)
+        reply_body = calls[2][1]
+        self.assertEqual(reply_body["message"], "full detail text")
+        self.assertEqual(reply_body["root_id"], "root-post-id")
+
+    def test_cmd_results_message_live_run_delegates_to_shared_poster(self):
+        """cmd_results_message must reuse the shared summary+thread helper
+        rather than re-implement the webhook/bot-thread plumbing inline."""
+        entries = [_entry(status="failure")]
+        args = argparse.Namespace(
+            file="-",
+            webhook="https://chat.example.com/hooks/abc",
+            bot_token="tok",
+            server="https://chat.example.com",
+            channel_id="chan-1",
+            title="Nightly",
+            dry_run=False,
+        )
+        with (
+            patch("sys.stdin", io.StringIO(json.dumps(entries))),
+            patch("cmds.mattermost.post_summary_and_thread_details") as mock_post,
+        ):
+            rc = mattermost.cmd_results_message(args)
+
+        self.assertEqual(rc, 0)
+        mock_post.assert_called_once()
+        call_args = mock_post.call_args[0]
+        self.assertEqual(call_args[0], "https://chat.example.com/hooks/abc")
+        self.assertEqual(call_args[1]["channel_id"], "chan-1")
+        self.assertEqual(call_args[2], "https://chat.example.com")
+        self.assertEqual(call_args[3], "tok")
+        self.assertEqual(call_args[4], "chan-1")
+        self.assertIn("### Channel Matrix", call_args[5])
 
     def test_cmd_results_message_dry_run_prints_summary_and_tables(self):
         entries = [_entry(status="failure")]
