@@ -2,6 +2,7 @@
 # Copyright 2026 Canonical, Ltd.
 #
 import logging
+import subprocess
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -86,3 +87,145 @@ def test_multipass_harness_rejects_unsupported_network_type():
         match=r"^Unknown network type: unsupported; supported types: IPv4, IPv6, dualstack$",
     ):
         harness.new_instance(network_type="unsupported")
+
+
+def test_multipass_harness_send_file_streams_via_stdin(tmp_path):
+    harness = MultipassHarness()
+    harness.instances.add("vm-1")
+    harness.exec = MagicMock()
+
+    src_file = tmp_path / "snapd.assert"
+    src_file.write_bytes(b"assert-bytes")
+
+    captured_payload = []
+
+    def fake_run(cmd, **kwargs):
+        assert cmd == ["multipass", "transfer", "-", "vm-1:/tmp/snapd.assert"]
+        captured_payload.append(kwargs["stdin"].read())
+        return subprocess.CompletedProcess(cmd, 0)
+
+    with patch("test_util.harness.multipass.run", side_effect=fake_run):
+        harness.send_file("vm-1", src_file.as_posix(), "/tmp/snapd.assert")
+
+    assert captured_payload == [b"assert-bytes"]
+    harness.exec.assert_called_once_with("vm-1", ["mkdir", "-m=0777", "-p", "/tmp"])
+
+
+def test_multipass_harness_send_file_missing_source_raises_harness_error(tmp_path):
+    harness = MultipassHarness()
+    harness.instances.add("vm-1")
+    harness.exec = MagicMock()
+
+    with pytest.raises(HarnessError, match="multipass file push command failed"):
+        harness.send_file("vm-1", (tmp_path / "missing").as_posix(), "/tmp/missing")
+
+
+def test_multipass_harness_pull_file_streams_via_stdout(tmp_path):
+    harness = MultipassHarness()
+    harness.instances.add("vm-1")
+    dest_file = tmp_path / "inspection_report.tar.gz"
+
+    def fake_run(cmd, **kwargs):
+        assert cmd == ["multipass", "transfer", "vm-1:/inspection-report.tar.gz", "-"]
+        kwargs["stdout"].write(b"tarball-bytes")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    with patch("test_util.harness.multipass.run", side_effect=fake_run):
+        harness.pull_file("vm-1", "/inspection-report.tar.gz", dest_file.as_posix())
+
+    assert dest_file.read_bytes() == b"tarball-bytes"
+
+
+def test_multipass_harness_pull_file_cleans_up_on_transfer_failure(tmp_path):
+    harness = MultipassHarness()
+    harness.instances.add("vm-1")
+    dest_file = tmp_path / "inspection_report.tar.gz"
+
+    def fake_run(cmd, **kwargs):
+        raise subprocess.CalledProcessError(returncode=2, cmd=cmd)
+
+    with (
+        patch("test_util.harness.multipass.run", side_effect=fake_run),
+        pytest.raises(HarnessError, match="multipass file pull command failed"),
+    ):
+        harness.pull_file("vm-1", "/inspection-report.tar.gz", dest_file.as_posix())
+
+    assert not dest_file.exists()
+
+
+def test_multipass_harness_cloud_init_fails_fast_when_daemon_socket_dead():
+    harness = MultipassHarness()
+    harness.cloud_init = "custom_cloud_init.yaml"
+
+    exec_calls = []
+
+    def fake_util_run(cmd, **kwargs):
+        exec_calls.append(cmd)
+        return subprocess.CompletedProcess(
+            cmd,
+            returncode=2,
+            stdout="",
+            stderr="exec failed: cannot connect to the multipass socket\n",
+        )
+
+    with (
+        patch(
+            "test_util.harness.multipass.Path.read_text",
+            return_value="runcmd: []\n",
+        ),
+        patch("test_util.harness.multipass.run"),
+        patch("test_util.util.run", side_effect=fake_util_run),
+        patch("tenacity.nap.time.sleep"),
+        pytest.raises(HarnessError, match="multipass daemon unreachable"),
+    ):
+        harness.new_instance()
+
+    assert len(exec_calls) == 6
+
+
+def test_multipass_harness_cloud_init_recovers_after_transient_socket_errors():
+    harness = MultipassHarness()
+    harness.cloud_init = "custom_cloud_init.yaml"
+
+    responses = iter(
+        [
+            subprocess.CompletedProcess(
+                [],
+                returncode=2,
+                stdout="",
+                stderr="exec failed: cannot connect to the multipass socket\n",
+            ),
+            subprocess.CompletedProcess(
+                [],
+                returncode=2,
+                stdout="",
+                stderr="exec failed: ssh connection failed\n",
+            ),
+            subprocess.CompletedProcess(
+                [],
+                returncode=0,
+                stdout='{"status": "running"}\n',
+                stderr="",
+            ),
+            subprocess.CompletedProcess(
+                [],
+                returncode=0,
+                stdout='{"status": "done"}\n',
+                stderr="",
+            ),
+        ]
+    )
+
+    with (
+        patch(
+            "test_util.harness.multipass.Path.read_text",
+            return_value="runcmd: []\n",
+        ),
+        patch("test_util.harness.multipass.run"),
+        patch("test_util.util.run", side_effect=lambda *a, **kw: next(responses)),
+        patch("tenacity.nap.time.sleep"),
+    ):
+        instance = harness.new_instance()
+
+    assert instance.id in harness.instances
+    assert next(responses, None) is None
