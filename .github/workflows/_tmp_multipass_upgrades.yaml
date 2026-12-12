@@ -1,0 +1,37 @@
+name: Experiment - Multipass upgrades on xlarge
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  multipass-upgrades:
+    name: Multipass xlarge (${{ matrix.test_name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - test_name: test_version_upgrades
+            node_id: tests/test_version_upgrades.py::test_version_upgrades
+          - test_name: test_version_downgrades_with_rollback
+            node_id: tests/test_version_upgrades.py::test_version_downgrades_with_rollback
+          - test_name: test_feature_upgrades_inplace
+            node_id: tests/test_version_upgrades.py::test_feature_upgrades_inplace
+          - test_name: test_feature_upgrades_rollout_upgrade
+            node_id: tests/test_version_upgrades.py::test_feature_upgrades_rollout_upgrade
+    uses: $/.github/workflows/e2e-tests.yaml
+    with:
+      arch: amd64
+      os: "24.04"
+      substrate: multipass
+      channel: latest/edge
+      test-tags: up_to_weekly
+      parallel: false
+      extra-test-args: ${{ matrix.node_id }}
+      extra-test-env: "TEST_USE_LOCAL_MIRROR=0,TEST_PRELOAD_SNAPS=0"
+      runner-tags: '{"e2e-tests": ["self-hosted", "linux", "noble", "xlarge"]}'
+      test-collection-repo: ${{ github.event.pull_request.head.repo.full_name }}
+      test-collection-branch: ${{ github.head_ref }}
