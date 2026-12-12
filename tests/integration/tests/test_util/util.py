@@ -1070,7 +1070,10 @@ def wait_for_pods_ready(
 
     stubbornly(retries=retries, delay_s=delay_s).on(instance).until(
         all_pods_ready
-    ).exec(["k8s", "kubectl", "get", "pods", *ns_args, *selector_args, "-o", "json"])
+    ).exec(
+        ["k8s", "kubectl", "get", "pods", *ns_args, *selector_args, "-o", "json"],
+        timeout=60,
+    )
 
 
 def wait_for_dns(instance: harness.Instance):

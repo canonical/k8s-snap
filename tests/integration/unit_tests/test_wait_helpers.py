@@ -659,3 +659,31 @@ def test_join_cluster_skips_wait_for_unpadded_worker_token(monkeypatch):
     util.join_cluster(instance, unpadded_mod2)
 
     wait_mock.assert_not_called()
+
+
+def test_wait_for_pods_ready_uses_bounded_timeout_and_retries_after_timeout():
+    ready_payload = json.dumps(
+        {
+            "items": [
+                {
+                    "metadata": {"name": "cilium-abc", "namespace": "kube-system"},
+                    "status": {
+                        "phase": "Running",
+                        "conditions": [{"type": "Ready", "status": "True"}],
+                        "containerStatuses": [{"name": "cilium", "ready": True}],
+                    },
+                }
+            ]
+        }
+    ).encode()
+    instance = MagicMock()
+    instance.exec.side_effect = [
+        subprocess.TimeoutExpired(cmd=["k8s", "kubectl"], timeout=60),
+        subprocess.CompletedProcess([], 0, stdout=ready_payload, stderr=b""),
+    ]
+
+    util.wait_for_pods_ready(instance, retries=2, delay_s=0)
+
+    assert instance.exec.call_count == 2
+    for call in instance.exec.call_args_list:
+        assert call.kwargs.get("timeout") == 60
