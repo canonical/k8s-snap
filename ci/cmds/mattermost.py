@@ -14,6 +14,7 @@ detailed results as a threaded comment using a bot.
 import argparse
 import json
 import os
+import secrets
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.error import HTTPError, URLError
@@ -399,9 +400,10 @@ def _find_root_post_id(
     """
     Return the post to thread a reply under: the webhook post we just made.
 
-    A webhook post carries no post ID in its response, so we look it up by its
-    attachment's unique `fallback` text among the channel's recent posts rather
-    than assuming it's the newest post in the channel -- another message can
+    A webhook post carries no post ID in its response, so we look it up by a
+    marker embedded in its attachment's `fallback` text among the channel's
+    recent posts, rather than assuming it's the newest post in the channel --
+    another message (including another run with identical-looking output) can
     land between the webhook call and this lookup.
     """
     req = Request(
@@ -422,7 +424,7 @@ def _find_root_post_id(
         posts = data.get("posts", {})
         for post_id in post_order:
             attachments = posts.get(post_id, {}).get("props", {}).get("attachments", [])
-            if any(a.get("fallback") == fallback_marker for a in attachments):
+            if any(fallback_marker in a.get("fallback", "") for a in attachments):
                 return post_id
     return post_order[0]
 
@@ -442,9 +444,17 @@ def post_summary_and_thread_details(
     the webhook post stays short, the bot-authored reply carries the tables
     that would otherwise blow past Mattermost's per-post size limits.
     """
-    fallback_marker = summary_payload.get("attachments", [{}])[0].get("fallback")
+    # Tag the post with a random marker invisible to readers (zero-width space)
+    # so two runs with identical-looking summaries can still be told apart.
+    marker = None
+    attachments = summary_payload.get("attachments")
+    if attachments:
+        marker = secrets.token_hex(4)
+        original = attachments[0].get("fallback", "")
+        attachments[0]["fallback"] = f"{original}\u200b{marker}"
+
     post_webhook(webhook, summary_payload)
-    root_id = _find_root_post_id(server, token, channel_id, fallback_marker)
+    root_id = _find_root_post_id(server, token, channel_id, marker)
     _post_bot(server, token, channel_id, details_text, root_id=root_id)
 
 

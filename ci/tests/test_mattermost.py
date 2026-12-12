@@ -311,37 +311,45 @@ class MattermostDetailsTablesTests(unittest.TestCase):
         """Another message can land in the channel between the webhook post and
         the lookup; the reply must thread under the post we just made, found by
         matching its attachment fallback, not whichever post is now newest."""
-        summary_payload = {"attachments": [{"fallback": "unique-marker-123"}]}
-        channel_posts = {
-            "order": ["someone-elses-post", "our-post"],
-            "posts": {
-                "someone-elses-post": {"message": "unrelated chatter", "props": {}},
-                "our-post": {
-                    "message": "",
-                    "props": {"attachments": [{"fallback": "unique-marker-123"}]},
-                },
-            },
+        # Two runs with identical counts produce identical visible fallback text;
+        # only the per-call random marker tells them apart.
+        summary_payload = {
+            "attachments": [{"fallback": "Security Triage 2026-12-12: 5 alerts"}]
         }
+        original_fallback = summary_payload["attachments"][0]["fallback"]
+        posted_bodies: list[dict] = []
 
         def fake_urlopen(req, timeout=20):
+            if req.data:
+                posted_bodies.append(json.loads(req.data))
             if req.full_url.endswith("/api/v4/posts"):
                 body = io.BytesIO(json.dumps({"id": "reply-post-id"}).encode())
             elif "/posts?page=0" in req.full_url:
+                # Echo back whatever the webhook post actually carried for our
+                # own post. The decoy is an earlier same-day run that produced
+                # the exact same unmarked visible text (identical counts) --
+                # a plain equality match would pick it over our real post.
+                our_fallback = posted_bodies[0]["attachments"][0]["fallback"]
+                decoy_fallback = original_fallback
+                channel_posts = {
+                    "order": ["earlier-run-today", "our-post"],
+                    "posts": {
+                        "earlier-run-today": {
+                            "message": "",
+                            "props": {"attachments": [{"fallback": decoy_fallback}]},
+                        },
+                        "our-post": {
+                            "message": "",
+                            "props": {"attachments": [{"fallback": our_fallback}]},
+                        },
+                    },
+                }
                 body = io.BytesIO(json.dumps(channel_posts).encode())
             else:
                 body = io.BytesIO(b"ok")
             return contextlib.nullcontext(body)
 
-        posted_bodies: list[dict] = []
-
-        with patch("cmds.mattermost.urlopen") as mock_urlopen:
-
-            def capture(req, timeout=20):
-                if req.data:
-                    posted_bodies.append(json.loads(req.data))
-                return fake_urlopen(req, timeout)
-
-            mock_urlopen.side_effect = capture
+        with patch("cmds.mattermost.urlopen", side_effect=fake_urlopen):
             mattermost.post_summary_and_thread_details(
                 "https://chat.example.com/hooks/abc",
                 summary_payload,
