@@ -60,7 +60,7 @@ jobs:
             - name: Run security triage
               working-directory: ci/
               env:
-                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
                   MATTERMOST_BOT_WEBHOOK_URL: ${{ secrets.MATTERMOST_BOT_WEBHOOK_URL }}
                   MATTERMOST_BOT_TOKEN: ${{ secrets.MATTERMOST_BOT_TOKEN }}
                   MATTERMOST_SERVER: ${{ secrets.MATTERMOST_SERVER }}

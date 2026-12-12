@@ -271,7 +271,7 @@ class MattermostDetailsTablesTests(unittest.TestCase):
 
         def fake_urlopen(req, timeout=20):
             calls.append((req.full_url, json.loads(req.data) if req.data else None))
-            if req.full_url.endswith("/posts?page=0&per_page=1"):
+            if req.full_url.endswith("/posts?page=0&per_page=10"):
                 body = io.BytesIO(json.dumps({"order": ["root-post-id"]}).encode())
             elif req.full_url.endswith("/api/v4/posts"):
                 body = io.BytesIO(json.dumps({"id": "reply-post-id"}).encode())
@@ -295,7 +295,7 @@ class MattermostDetailsTablesTests(unittest.TestCase):
             urls,
             [
                 "https://chat.example.com/hooks/abc",
-                "https://chat.example.com/api/v4/channels/chan-1/posts?page=0&per_page=1",
+                "https://chat.example.com/api/v4/channels/chan-1/posts?page=0&per_page=10",
                 "https://chat.example.com/api/v4/posts",
             ],
         )
@@ -304,6 +304,55 @@ class MattermostDetailsTablesTests(unittest.TestCase):
         reply_body = calls[2][1]
         self.assertEqual(reply_body["message"], "full detail text")
         self.assertEqual(reply_body["root_id"], "root-post-id")
+
+    def test_post_summary_and_thread_details_threads_under_its_own_post_not_a_racing_one(
+        self,
+    ):
+        """Another message can land in the channel between the webhook post and
+        the lookup; the reply must thread under the post we just made, found by
+        matching its attachment fallback, not whichever post is now newest."""
+        summary_payload = {"attachments": [{"fallback": "unique-marker-123"}]}
+        channel_posts = {
+            "order": ["someone-elses-post", "our-post"],
+            "posts": {
+                "someone-elses-post": {"message": "unrelated chatter", "props": {}},
+                "our-post": {
+                    "message": "",
+                    "props": {"attachments": [{"fallback": "unique-marker-123"}]},
+                },
+            },
+        }
+
+        def fake_urlopen(req, timeout=20):
+            if req.full_url.endswith("/api/v4/posts"):
+                body = io.BytesIO(json.dumps({"id": "reply-post-id"}).encode())
+            elif "/posts?page=0" in req.full_url:
+                body = io.BytesIO(json.dumps(channel_posts).encode())
+            else:
+                body = io.BytesIO(b"ok")
+            return contextlib.nullcontext(body)
+
+        posted_bodies: list[dict] = []
+
+        with patch("cmds.mattermost.urlopen") as mock_urlopen:
+
+            def capture(req, timeout=20):
+                if req.data:
+                    posted_bodies.append(json.loads(req.data))
+                return fake_urlopen(req, timeout)
+
+            mock_urlopen.side_effect = capture
+            mattermost.post_summary_and_thread_details(
+                "https://chat.example.com/hooks/abc",
+                summary_payload,
+                "https://chat.example.com",
+                "tok",
+                "chan-1",
+                "full detail text",
+            )
+
+        reply_body = next(b for b in posted_bodies if "root_id" in b)
+        self.assertEqual(reply_body["root_id"], "our-post")
 
     def test_cmd_results_message_live_run_delegates_to_shared_poster(self):
         """cmd_results_message must reuse the shared summary+thread helper

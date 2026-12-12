@@ -466,7 +466,7 @@ def build_details_message(
     is_first_run: bool,
 ) -> str:
     """Build the NEW/KNOWN/RESOLVED tables posted as the threaded bot reply."""
-    if not all_alerts:
+    if not all_alerts and not resolved_ids:
         return "_No open alerts._"
 
     new_alerts = sorted(

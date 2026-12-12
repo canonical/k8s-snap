@@ -114,6 +114,17 @@ class SecurityTriageMessageTests(unittest.TestCase):
         self.assertEqual(text, "_No open alerts._")
         self.assertEqual(_omitted_lines(text), [])
 
+    def test_all_resolved_still_reports_resolved_section(self):
+        """When the last open alerts are resolved, all_alerts is empty but
+        resolved_ids is not: the RESOLVED section must still render."""
+        text = security.build_details_message(
+            REPO, [], set(), {f"{REPO}#1", f"{REPO}#2"}, is_first_run=False
+        )
+
+        self.assertIn("### ✅ RESOLVED — gone since last run", text)
+        self.assertIn(f"- ~{REPO}#1~", text)
+        self.assertIn(f"- ~{REPO}#2~", text)
+
     def test_few_alerts_under_cap_preserves_all_rows_and_formatting(self):
         alerts = [
             _alert(

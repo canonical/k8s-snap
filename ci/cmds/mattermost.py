@@ -393,10 +393,19 @@ def _post_bot(
         raise SystemExit(2)
 
 
-def _fetch_last_post_id(server: str, token: str, channel_id: str) -> str:
-    """Return the ID of the most recent post in a channel, to thread a reply under."""
+def _find_root_post_id(
+    server: str, token: str, channel_id: str, fallback_marker: Optional[str]
+) -> str:
+    """
+    Return the post to thread a reply under: the webhook post we just made.
+
+    A webhook post carries no post ID in its response, so we look it up by its
+    attachment's unique `fallback` text among the channel's recent posts rather
+    than assuming it's the newest post in the channel -- another message can
+    land between the webhook call and this lookup.
+    """
     req = Request(
-        f"{server.rstrip('/')}/api/v4/channels/{channel_id}/posts?page=0&per_page=1",
+        f"{server.rstrip('/')}/api/v4/channels/{channel_id}/posts?page=0&per_page=10",
         headers={"Authorization": f"Bearer {token}"},
     )
     try:
@@ -409,6 +418,12 @@ def _fetch_last_post_id(server: str, token: str, channel_id: str) -> str:
     if not post_order:
         print("Error: no post found for threading", file=sys.stderr)
         raise SystemExit(2)
+    if fallback_marker:
+        posts = data.get("posts", {})
+        for post_id in post_order:
+            attachments = posts.get(post_id, {}).get("props", {}).get("attachments", [])
+            if any(a.get("fallback") == fallback_marker for a in attachments):
+                return post_id
     return post_order[0]
 
 
@@ -427,8 +442,9 @@ def post_summary_and_thread_details(
     the webhook post stays short, the bot-authored reply carries the tables
     that would otherwise blow past Mattermost's per-post size limits.
     """
+    fallback_marker = summary_payload.get("attachments", [{}])[0].get("fallback")
     post_webhook(webhook, summary_payload)
-    root_id = _fetch_last_post_id(server, token, channel_id)
+    root_id = _find_root_post_id(server, token, channel_id, fallback_marker)
     _post_bot(server, token, channel_id, details_text, root_id=root_id)
 
 
