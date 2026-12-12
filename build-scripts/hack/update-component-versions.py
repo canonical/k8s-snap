@@ -40,9 +40,6 @@ KUBERNETES_VERSION_MARKER = "https://dl.k8s.io/release/stable.txt"
 # Containerd release branch to track. The most recent tag in the branch will be used.
 CONTAINERD_RELEASE_BRANCH = "release/2.3"
 
-# etcd minor series to track; minor upgrades require explicit migration work.
-ETCD_RELEASE_SEMVER = Version("3.6")
-
 # Root release tags only; excludes Go sub-module tags and pre-releases.
 ETCD_RELEASE_TAG_RE = re.compile(r"^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$")
 
@@ -134,14 +131,22 @@ def get_runc_version() -> str:
 
 
 def get_etcd_version() -> str:
-    """Get latest etcd version for the pinned minor series."""
+    """Get latest etcd patch version for the branch's current minor series."""
     etcd_repo = util.read_file(COMPONENTS / "etcd/repository")
+    current_version = util.read_file(COMPONENTS / "etcd/version")
+    # Pin to the branch's current minor series; etcd minor upgrades need migration work.
+    pinned_minor = parse_version(current_version)
+    if pinned_minor is None or len(pinned_minor.release) < 2:
+        raise ValueError(f"Invalid current etcd version: {current_version!r}")
+
     tags = util.git_ls_remote_tags(etcd_repo)
     root_tags = (tag for tag in tags if ETCD_RELEASE_TAG_RE.match(tag))
-    by_etcd_releases = is_valid_version(ETCD_RELEASE_SEMVER)
+    by_etcd_releases = is_valid_version(pinned_minor)
     releases = sorted(filter(by_etcd_releases, map(parse_version, root_tags)))
     if not releases:
-        raise ValueError(f"No valid etcd releases found for {ETCD_RELEASE_SEMVER}")
+        raise ValueError(
+            f"No valid etcd releases found for {pinned_minor.major}.{pinned_minor.minor}"
+        )
 
     return f"v{releases[-1]}"
 

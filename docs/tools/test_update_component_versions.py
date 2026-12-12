@@ -70,6 +70,37 @@ class GetEtcdVersionTests(unittest.TestCase):
         with patch.object(module.util, "git_ls_remote_tags", return_value=tags):
             self.assertEqual(module.get_etcd_version(), "v3.6.17")
 
+    def test_preserves_branch_minor_series_from_current_version(self):
+        module = _load_updater()
+        tags = ["v3.5.17", "v3.5.21", "v3.6.17", "v3.7.4"]
+        real_read = module.util.read_file
+
+        def fake_read(path):
+            if Path(path).name == "version":
+                return "v3.5.17"
+            return real_read(path)
+
+        with (
+            patch.object(module.util, "read_file", side_effect=fake_read),
+            patch.object(module.util, "git_ls_remote_tags", return_value=tags),
+        ):
+            self.assertEqual(module.get_etcd_version(), "v3.5.21")
+
+    def test_raises_when_current_etcd_version_is_invalid(self):
+        module = _load_updater()
+        real_read = module.util.read_file
+
+        def fake_read(path):
+            if Path(path).name == "version":
+                return "not-a-version"
+            return real_read(path)
+
+        with (
+            patch.object(module.util, "read_file", side_effect=fake_read),
+            self.assertRaises(ValueError),
+        ):
+            module.get_etcd_version()
+
     def test_raises_when_no_valid_release_matches_minor(self):
         module = _load_updater()
         tags = [
