@@ -50,27 +50,80 @@ def _omitted_lines(text: str) -> list[str]:
     return [line for line in text.splitlines() if "omitted" in line.lower()]
 
 
+class FetchCodeScanningAlertsTests(unittest.TestCase):
+    def test_unscored_alerts_are_not_silently_dropped(self):
+        """GitHub leaves `security_severity_level` unset for CVEs it can't score
+        (e.g. Trivy findings with no CVSS vector yet). Those surface as SARIF
+        level "note", same as genuinely informational findings. Dropping the
+        whole "note" bucket hid real open vulnerabilities from every report.
+        """
+        raw_alerts = [
+            {
+                "number": 1,
+                "created_at": "2026-01-01T00:00:00Z",
+                "rule": {
+                    "id": "CVE-2026-00001",
+                    "severity": "note",
+                    "security_severity_level": None,
+                    "description": "Unscored CVE, no CVSS vector yet",
+                },
+                "tool": {"name": "Trivy"},
+            },
+            {
+                "number": 2,
+                "created_at": "2026-01-01T00:00:00Z",
+                "rule": {
+                    "id": "CVE-2026-00002",
+                    "severity": "error",
+                    "security_severity_level": "critical",
+                    "description": "Scored critical CVE",
+                },
+                "tool": {"name": "Trivy"},
+            },
+        ]
+        with (
+            patch("cmds.security.tracked_branches", return_value=["main"]),
+            patch("cmds.security._gh_list", return_value=raw_alerts),
+        ):
+            alerts = security.fetch_code_scanning_alerts(REPO)
+
+        severities = {a["rule_id"]: a["severity"] for a in alerts}
+        self.assertEqual(
+            severities,
+            {"CVE-2026-00001": "unrated", "CVE-2026-00002": "critical"},
+        )
+
+
 class SecurityTriageMessageTests(unittest.TestCase):
-    def test_zero_alerts_renders_without_omitted_line(self):
+    def test_zero_alerts_summary_payload(self):
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
-        payload = security.build_message(REPO, [], set(), set(), is_first_run=True)
+        payload = security.build_summary_payload(REPO, [], set(), set())
 
         att = payload["attachments"][0]
         self.assertEqual(att["color"], "#36A64F")
         self.assertEqual(att["title"], f"✅ Security Triage — {today}")
+        self.assertEqual(att["text"], f"📊 **0** open · [View alerts]({ALERTS_URL})")
         self.assertEqual(
-            att["text"],
-            "\n".join(
-                [
-                    "📊 **0** open",
-                    "",
-                    "---",
-                    f"_Repo: `{REPO}` · [Workflow run]({WORKFLOW_URL})_",
-                ]
-            ),
+            att["fallback"], f"Security Triage {today}: 0 alerts, 0 new, 0 resolved"
         )
-        self.assertEqual(_omitted_lines(att["text"]), [])
+
+    def test_zero_alerts_details_message_has_no_sections(self):
+        text = security.build_details_message(REPO, [], set(), set(), is_first_run=True)
+
+        self.assertEqual(text, "_No open alerts._")
+        self.assertEqual(_omitted_lines(text), [])
+
+    def test_all_resolved_still_reports_resolved_section(self):
+        """When the last open alerts are resolved, all_alerts is empty but
+        resolved_ids is not: the RESOLVED section must still render."""
+        text = security.build_details_message(
+            REPO, [], set(), {f"{REPO}#1", f"{REPO}#2"}, is_first_run=False
+        )
+
+        self.assertIn("### ✅ RESOLVED — gone since last run", text)
+        self.assertIn(f"- ~{REPO}#1~", text)
+        self.assertIn(f"- ~{REPO}#2~", text)
 
     def test_few_alerts_under_cap_preserves_all_rows_and_formatting(self):
         alerts = [
@@ -114,17 +167,22 @@ class SecurityTriageMessageTests(unittest.TestCase):
         new_ids = {f"{REPO}#1", f"{REPO}#2"}
         resolved_ids = {f"{REPO}#99"}
 
-        payload = security.build_message(
+        summary = security.build_summary_payload(REPO, alerts, new_ids, resolved_ids)
+        summary_text = summary["attachments"][0]["text"]
+        self.assertEqual(
+            summary_text,
+            "📊 **4** open · 🆕 **2** new · ✅ **1** resolved · 🔥 1 critical · 🔴 1 high"
+            f" · [View alerts]({ALERTS_URL})",
+        )
+
+        text = security.build_details_message(
             REPO, alerts, new_ids, resolved_ids, is_first_run=False
         )
-        text = payload["attachments"][0]["text"]
 
         self.assertEqual(
             text,
             "\n".join(
                 [
-                    "📊 **4** open · 🆕 **2** new · ✅ **1** resolved · 🔥 1 critical · 🔴 1 high",
-                    "",
                     "### 🆕 NEW — needs attention",
                     "| Rule | Tool | Severity | Branch | Description | Age |",
                     "|------|------|----------|--------|-------------|-----|",
@@ -171,14 +229,11 @@ class SecurityTriageMessageTests(unittest.TestCase):
         new_ids = {f"{REPO}#{i}" for i in range(1, 301)}
         resolved_ids = {f"{REPO}#9001", f"{REPO}#9002"}
 
-        payload = security.build_message(
+        text = security.build_details_message(
             REPO, alerts, new_ids, resolved_ids, is_first_run=False
         )
-        text = payload["attachments"][0]["text"]
-        encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
         self.assertLessEqual(len(text), 15_000)
-        self.assertLess(len(encoded), 20_000)
 
         new_pos = text.index("### 🆕 NEW")
         known_pos = text.index("### 📋 KNOWN")
@@ -216,14 +271,11 @@ class SecurityTriageMessageTests(unittest.TestCase):
         ]
         new_ids = {a["id"] for a in alerts}
 
-        payload = security.build_message(
+        text = security.build_details_message(
             REPO, alerts, new_ids, set(), is_first_run=True
         )
-        text = payload["attachments"][0]["text"]
-        encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
         self.assertLessEqual(len(text), 15_000)
-        self.assertLess(len(encoded), 20_000)
         self.assertNotIn("### 📋 KNOWN", text)
 
         shown_rows = _rendered_alert_rows(text)
@@ -248,14 +300,11 @@ class SecurityTriageMessageTests(unittest.TestCase):
             )
             for i in range(1, 1301)
         ]
-        payload = security.build_message(
+        text = security.build_details_message(
             REPO, alerts, set(), {f"{REPO}#9999"}, is_first_run=False
         )
-        text = payload["attachments"][0]["text"]
-        encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
         self.assertLessEqual(len(text), 15_000)
-        self.assertLess(len(encoded), 20_000)
         self.assertIn("### 🆕 No new alerts since last run", text)
         shown_rows = _rendered_alert_rows(text)
         self.assertGreater(len(shown_rows), 0)
@@ -290,14 +339,11 @@ class SecurityTriageMessageTests(unittest.TestCase):
             )
         new_ids = {f"{REPO}#{i}" for i in range(1, 51)}
 
-        payload = security.build_message(
+        text = security.build_details_message(
             REPO, alerts, new_ids, set(), is_first_run=False
         )
-        text = payload["attachments"][0]["text"]
-        encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
         self.assertLessEqual(len(text), 15_000)
-        self.assertLess(len(encoded), 20_000)
 
         new_pos = text.index("### 🆕 NEW")
         known_pos = text.index("### 📋 KNOWN")
@@ -332,14 +378,11 @@ class SecurityTriageMessageTests(unittest.TestCase):
         new_ids = {f"{REPO}#{i}" for i in range(1, 81)}
         resolved_ids = {f"{REPO}#{10_000 + i}" for i in range(600)}
 
-        payload = security.build_message(
+        text = security.build_details_message(
             REPO, alerts, new_ids, resolved_ids, is_first_run=False
         )
-        text = payload["attachments"][0]["text"]
-        encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
         self.assertLessEqual(len(text), 15_000)
-        self.assertLess(len(encoded), 20_000)
 
     def test_collapsed_known_truncation_keeps_highest_severity_tools_first(self):
         alerts = [_alert(i, severity="high", tool="Trivy") for i in range(1, 31)]
@@ -348,10 +391,9 @@ class SecurityTriageMessageTests(unittest.TestCase):
         alerts.append(_alert(999, severity="critical", tool="Z-Critical-Scanner"))
         new_ids = {f"{REPO}#{i}" for i in range(1, 31)}
 
-        payload = security.build_message(
+        text = security.build_details_message(
             REPO, alerts, new_ids, set(), is_first_run=False
         )
-        text = payload["attachments"][0]["text"]
 
         self.assertLessEqual(len(text), 15_000)
         known_pos = text.index("### 📋 KNOWN")
@@ -367,6 +409,8 @@ class SecurityTriageMessageTests(unittest.TestCase):
                 repo=REPO,
                 state_file=state_file,
                 webhook="https://chat.example.com/hooks/abc",
+                server="https://chat.example.com",
+                bot_token="tok",
                 channel_id="chan-1",
                 dry_run=False,
                 full=False,
@@ -374,7 +418,10 @@ class SecurityTriageMessageTests(unittest.TestCase):
 
             with (
                 patch("cmds.security.fetch_code_scanning_alerts", return_value=alerts),
-                patch("cmds.security.post_webhook", side_effect=SystemExit(2)),
+                patch(
+                    "cmds.security.post_summary_and_thread_details",
+                    side_effect=SystemExit(2),
+                ),
                 patch("sys.stderr", io.StringIO()),
             ):
                 with self.assertRaises(SystemExit):
@@ -382,12 +429,12 @@ class SecurityTriageMessageTests(unittest.TestCase):
 
             self.assertFalse(state_file.exists())
 
-            posted: list[dict] = []
+            posted: list[tuple] = []
             with (
                 patch("cmds.security.fetch_code_scanning_alerts", return_value=alerts),
                 patch(
-                    "cmds.security.post_webhook",
-                    side_effect=lambda _url, body: posted.append(body),
+                    "cmds.security.post_summary_and_thread_details",
+                    side_effect=lambda *call_args: posted.append(call_args),
                 ),
                 patch("sys.stderr", io.StringIO()),
             ):
@@ -395,7 +442,15 @@ class SecurityTriageMessageTests(unittest.TestCase):
 
             self.assertEqual(rc, 0)
             self.assertEqual(len(posted), 1)
-            self.assertLessEqual(len(posted[0]["attachments"][0]["text"]), 15_000)
+            webhook, summary_payload, server, token, channel_id, details_text = posted[
+                0
+            ]
+            self.assertEqual(webhook, "https://chat.example.com/hooks/abc")
+            self.assertEqual(server, "https://chat.example.com")
+            self.assertEqual(token, "tok")
+            self.assertEqual(channel_id, "chan-1")
+            self.assertEqual(summary_payload["channel_id"], "chan-1")
+            self.assertLessEqual(len(details_text), 15_000)
             saved = json.loads(state_file.read_text())
             self.assertEqual(len(saved["alert_ids"]), 1300)
 
