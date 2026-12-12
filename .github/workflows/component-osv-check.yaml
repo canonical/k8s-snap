@@ -1,0 +1,69 @@
+name: Component OSV vulnerability check
+
+on:
+  pull_request:
+    paths:
+      - "build-scripts/components/*/version"
+      - "build-scripts/components/*/repository"
+      - "build-scripts/hack/check-component-osv.py"
+      - ".github/workflows/component-osv-check.yaml"
+  schedule:
+    - cron: "0 8 * * *" # Daily at 08:00 UTC
+  workflow_dispatch:
+    inputs:
+      fail_on:
+        description: Fail job if vulnerabilities at or above this severity are found
+        required: false
+        type: choice
+        default: "none"
+        options:
+          - "none"
+          - "critical"
+          - "high"
+          - "medium"
+          - "low"
+          - "any"
+      ignore_unfixed:
+        description: Ignore advisories without an upstream fixed version when evaluating fail_on
+        required: false
+        type: boolean
+        default: true
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+jobs:
+  osv-check:
+    name: Check component versions against OSV
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      - name: Check pinned component versions against OSV
+        env:
+          FAIL_ON: ${{ inputs.fail_on || 'none' }}
+          IGNORE_UNFIXED: ${{ github.event_name == 'workflow_dispatch' && inputs.ignore_unfixed == false && 'false' || 'true' }}
+        run: |
+          args=(
+            --summary-file "$GITHUB_STEP_SUMMARY"
+            --fail-on "$FAIL_ON"
+            --github-annotations
+          )
+          if [ "$IGNORE_UNFIXED" = "true" ]; then
+            args+=(--ignore-unfixed)
+          fi
+          python3 ./build-scripts/hack/check-component-osv.py "${args[@]}"
