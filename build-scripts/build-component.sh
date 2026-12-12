@@ -6,8 +6,8 @@ DIR=$(realpath "$(dirname "${0}")")
 export BUILD_SCRIPTS_DIR="${DIR}"
 source "${DIR}/lib.sh"
 
-BUILD_DIRECTORY="${SNAPCRAFT_PART_BUILD:-${DIR}/.build}"
-INSTALL_DIRECTORY="${SNAPCRAFT_PART_INSTALL:-${DIR}/.install}"
+BUILD_DIRECTORY="${CRAFT_PART_BUILD:-${SNAPCRAFT_PART_BUILD:-${DIR}/.build}}"
+INSTALL_DIRECTORY="${CRAFT_PART_INSTALL:-${SNAPCRAFT_PART_INSTALL:-${DIR}/.install}}"
 
 mkdir -p "${BUILD_DIRECTORY}" "${INSTALL_DIRECTORY}"
 
@@ -33,7 +33,10 @@ if [ ! -d "${COMPONENT_BUILD_DIRECTORY}" ]; then
 fi
 
 cd "${COMPONENT_BUILD_DIRECTORY}"
-echo "Building ${COMPONENT_NAME} at commit $(git rev-parse HEAD)"
+COMPONENT_REVISION="$(git rev-parse HEAD)"
+echo "Building ${COMPONENT_NAME} at commit ${COMPONENT_REVISION}"
+# Persist the pre-patch commit outside the repo so VCS stamping stays clean.
+printf '%s\n' "${COMPONENT_REVISION}" > "${BUILD_DIRECTORY}/${COMPONENT_NAME}.revision"
 git config user.name "K8s builder bot"
 git config user.email "k8s-bot@canonical.com"
 
