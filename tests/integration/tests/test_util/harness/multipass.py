@@ -7,6 +7,7 @@ import os
 import re
 import shlex
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import List
 
@@ -242,15 +243,12 @@ class MultipassHarness(Harness):
             "Copying file %s from instance %s to %s", source, instance_id, destination
         )
         dest_path = Path(destination)
+        tmp_path = None
         try:
-            dst = dest_path.open("wb")
-        except OSError as e:
-            raise HarnessError("multipass file pull command failed") from e
-
-        try:
-            # Stream via stdout so host writes happen outside Multipass's snap
-            # confinement and without sudo.
-            with dst:
+            # Stream to a temp sibling outside snap confinement, then replace
+            # destination atomically so failures leave existing files intact.
+            with tempfile.NamedTemporaryFile(dir=dest_path.parent, delete=False) as dst:
+                tmp_path = Path(dst.name)
                 run(
                     [
                         "multipass",
@@ -260,8 +258,10 @@ class MultipassHarness(Harness):
                     ],
                     stdout=dst,
                 )
+            os.replace(tmp_path, dest_path)
         except (OSError, subprocess.CalledProcessError) as e:
-            dest_path.unlink(missing_ok=True)
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
             raise HarnessError("multipass file pull command failed") from e
 
     def exec(self, instance_id: str, command: list, **kwargs):
