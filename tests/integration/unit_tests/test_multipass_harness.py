@@ -136,21 +136,40 @@ def test_multipass_harness_pull_file_streams_via_stdout(tmp_path):
     assert dest_file.read_bytes() == b"tarball-bytes"
 
 
-def test_multipass_harness_pull_file_cleans_up_on_transfer_failure(tmp_path):
+@pytest.mark.parametrize(
+    "exc",
+    [
+        subprocess.CalledProcessError(returncode=2, cmd=["multipass"]),
+        OSError("multipass binary missing"),
+    ],
+)
+def test_multipass_harness_pull_file_cleans_up_on_transfer_failure(tmp_path, exc):
     harness = MultipassHarness()
     harness.instances.add("vm-1")
     dest_file = tmp_path / "inspection_report.tar.gz"
 
-    def fake_run(cmd, **kwargs):
-        raise subprocess.CalledProcessError(returncode=2, cmd=cmd)
-
     with (
-        patch("test_util.harness.multipass.run", side_effect=fake_run),
+        patch("test_util.harness.multipass.run", side_effect=exc),
         pytest.raises(HarnessError, match="multipass file pull command failed"),
     ):
         harness.pull_file("vm-1", "/inspection-report.tar.gz", dest_file.as_posix())
 
     assert not dest_file.exists()
+
+
+def test_multipass_harness_pull_file_preserves_existing_file_on_open_error(tmp_path):
+    harness = MultipassHarness()
+    harness.instances.add("vm-1")
+    dest_file = tmp_path / "existing.tar.gz"
+    dest_file.write_bytes(b"keep-me")
+
+    with (
+        patch("pathlib.Path.open", side_effect=PermissionError("denied")),
+        pytest.raises(HarnessError, match="multipass file pull command failed"),
+    ):
+        harness.pull_file("vm-1", "/inspection-report.tar.gz", dest_file.as_posix())
+
+    assert dest_file.read_bytes() == b"keep-me"
 
 
 def test_multipass_harness_cloud_init_fails_fast_when_daemon_socket_dead():

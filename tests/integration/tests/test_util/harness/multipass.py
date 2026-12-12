@@ -216,9 +216,8 @@ class MultipassHarness(Harness):
                 instance_id,
                 ["mkdir", "-m=0777", "-p", Path(destination).parent.as_posix()],
             )
-            # Multipass is a strictly confined snap with a private /tmp mount
-            # namespace, so it cannot open host paths under /tmp (e.g. preloaded
-            # snaps or pytest tmp_path). Stream via stdin instead.
+            # Multipass is strictly confined with a private /tmp, so stream via
+            # stdin instead of passing host paths.
             with open(source, "rb") as src:
                 run(
                     [
@@ -244,10 +243,14 @@ class MultipassHarness(Harness):
         )
         dest_path = Path(destination)
         try:
+            dst = dest_path.open("wb")
+        except OSError as e:
+            raise HarnessError("multipass file pull command failed") from e
+
+        try:
             # Stream via stdout so host writes happen outside Multipass's snap
-            # confinement (avoiding both private /tmp isolation and home-plug
-            # permission errors under sudo).
-            with dest_path.open("wb") as dst:
+            # confinement and without sudo.
+            with dst:
                 run(
                     [
                         "multipass",
@@ -257,10 +260,8 @@ class MultipassHarness(Harness):
                     ],
                     stdout=dst,
                 )
-        except subprocess.CalledProcessError as e:
+        except (OSError, subprocess.CalledProcessError) as e:
             dest_path.unlink(missing_ok=True)
-            raise HarnessError("multipass file pull command failed") from e
-        except OSError as e:
             raise HarnessError("multipass file pull command failed") from e
 
     def exec(self, instance_id: str, command: list, **kwargs):
