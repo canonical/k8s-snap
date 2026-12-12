@@ -7,9 +7,11 @@ import os
 import re
 import shlex
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import List
 
+from tenacity import retry_if_exception
 from test_util import config
 from test_util.harness import Harness, HarnessError, Instance
 from test_util.util import run, stubbornly
@@ -99,9 +101,57 @@ class MultipassHarness(Harness):
                     sensitive_kwargs=True,
                     check=False,
                 )
-                stubbornly(retries=200, delay_s=10).until(
-                    lambda p: json.loads(p.stdout).get("status") == "done"
-                ).exec(
+                socket_failures = 0
+                max_socket_failures = 6
+
+                def _cloud_init_done(p: subprocess.CompletedProcess) -> bool:
+                    nonlocal socket_failures
+                    stderr = (p.stderr or "").strip()
+                    if "cannot connect to the multipass socket" in stderr:
+                        socket_failures += 1
+                        LOG.warning(
+                            "multipassd socket unreachable while waiting for %s "
+                            "(%d/%d): %s",
+                            instance_id,
+                            socket_failures,
+                            max_socket_failures,
+                            stderr,
+                        )
+                        if socket_failures >= max_socket_failures:
+                            raise HarnessError(
+                                f"multipass daemon unreachable while waiting for "
+                                f"{instance_id}: {stderr}"
+                            )
+                        return False
+
+                    socket_failures = 0
+                    if not (p.stdout or "").strip():
+                        if stderr:
+                            LOG.debug(
+                                "cloud-init status returned rc=%s stderr=%s",
+                                p.returncode,
+                                stderr,
+                            )
+                        return False
+
+                    try:
+                        return json.loads(p.stdout).get("status") == "done"
+                    except json.JSONDecodeError:
+                        LOG.debug(
+                            "cloud-init status returned non-JSON output (rc=%s): %r",
+                            p.returncode,
+                            p.stdout,
+                        )
+                        return False
+
+                stubbornly(
+                    retries=200,
+                    delay_s=10,
+                    retry=retry_if_exception(
+                        lambda exc: isinstance(exc, Exception)
+                        and not isinstance(exc, HarnessError)
+                    ),
+                ).until(_cloud_init_done).exec(
                     [
                         "multipass",
                         "exec",
@@ -167,16 +217,19 @@ class MultipassHarness(Harness):
                 instance_id,
                 ["mkdir", "-m=0777", "-p", Path(destination).parent.as_posix()],
             )
-            run(
-                [
-                    "sudo",
-                    "multipass",
-                    "transfer",
-                    source,
-                    f"{instance_id}:{destination}",
-                ]
-            )
-        except subprocess.CalledProcessError as e:
+            # Multipass is strictly confined with a private /tmp, so stream via
+            # stdin instead of passing host paths.
+            with open(source, "rb") as src:
+                run(
+                    [
+                        "multipass",
+                        "transfer",
+                        "-",
+                        f"{instance_id}:{destination}",
+                    ],
+                    stdin=src,
+                )
+        except (OSError, subprocess.CalledProcessError) as e:
             raise HarnessError("multipass file push command failed") from e
 
     def pull_file(self, instance_id: str, source: str, destination: str):
@@ -189,17 +242,26 @@ class MultipassHarness(Harness):
         LOG.debug(
             "Copying file %s from instance %s to %s", source, instance_id, destination
         )
+        dest_path = Path(destination)
+        tmp_path = None
         try:
-            run(
-                [
-                    "sudo",
-                    "multipass",
-                    "transfer",
-                    f"{instance_id}:{source}",
-                    destination,
-                ]
-            )
-        except subprocess.CalledProcessError as e:
+            # Stream to a temp sibling outside snap confinement, then replace
+            # destination atomically so failures leave existing files intact.
+            with tempfile.NamedTemporaryFile(dir=dest_path.parent, delete=False) as dst:
+                tmp_path = Path(dst.name)
+                run(
+                    [
+                        "multipass",
+                        "transfer",
+                        f"{instance_id}:{source}",
+                        "-",
+                    ],
+                    stdout=dst,
+                )
+            os.replace(tmp_path, dest_path)
+        except (OSError, subprocess.CalledProcessError) as e:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
             raise HarnessError("multipass file pull command failed") from e
 
     def exec(self, instance_id: str, command: list, **kwargs):
