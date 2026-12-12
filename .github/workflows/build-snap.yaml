@@ -136,6 +136,27 @@ jobs:
             exit 1
           fi
 
+          if ! grep -qE '^squashfs-root/bom\.json$' <<< "$snap_listing"; then
+            echo "::error::Built snap is missing bom.json."
+            exit 1
+          fi
+          bom_json="$(unsquashfs -q -cat "$out_snap" bom.json)"
+          BOM_JSON="$bom_json" python3 - <<'EOF'
+          import json, os, re, sys
+
+          bom = json.loads(os.environ["BOM_JSON"])
+          components = bom.get("components")
+          if not isinstance(components, dict) or not components:
+              sys.exit("bom.json has no components")
+          if "k8sd" not in components:
+              sys.exit("bom.json is missing k8sd")
+          for name, info in sorted(components.items()):
+              rev = info.get("revision", "") if isinstance(info, dict) else ""
+              if not isinstance(rev, str) or not re.fullmatch(r"[0-9a-f]{40}", rev):
+                  sys.exit(f"bom.json has invalid revision for {name}: {rev!r}")
+              print(f"BOM {name}: version={info.get('version')} revision={rev}")
+          EOF
+
           echo "snap-artifact=$out_snap" >> "$GITHUB_OUTPUT"
       - name: Upload k8s snap
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
