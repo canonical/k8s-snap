@@ -254,6 +254,49 @@ class CheckComponentOsvTests(unittest.TestCase):
             self.mod.should_fail(fixable_medium, "any", ignore_unfixed=True)
         )
 
+    def test_cvss_v3_vector_severity_parsing(self):
+        self.assertEqual(
+            self.mod.parse_cvss_v3_base_score(
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+            ),
+            9.8,
+        )
+        self.assertEqual(
+            self.mod.parse_cvss_v3_base_score(
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"
+            ),
+            6.1,
+        )
+        self.assertEqual(
+            self.mod.parse_cvss_v3_base_score(
+                "CVSS:3.0/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+            ),
+            7.8,
+        )
+        self.assertIsNone(self.mod.parse_cvss_v3_base_score("CVSS:3.1/AV:N/BAD"))
+
+        vuln_high = {
+            "id": "CVE-2026-00001",
+            "severity": [
+                {
+                    "type": "CVSS_V3",
+                    "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H",
+                }
+            ],
+        }
+        self.assertEqual(self.mod._extract_severity(vuln_high), "HIGH")
+
+        vuln_critical = {
+            "id": "CVE-2026-00002",
+            "severity": [
+                {
+                    "type": "CVSS_V3",
+                    "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+                }
+            ],
+        }
+        self.assertEqual(self.mod._extract_severity(vuln_critical), "CRITICAL")
+
 
 if __name__ == "__main__":
     unittest.main()

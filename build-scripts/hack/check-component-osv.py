@@ -361,6 +361,65 @@ class OsvClient:
         return self._request_json("GET", f"/v1/vulns/{quote(vuln_id, safe='')}")
 
 
+def _cvss_v3_roundup(val: float) -> float:
+    int_input = round(val * 100000)
+    if (int_input % 10000) == 0:
+        return int_input / 100000.0
+    return ((int_input // 10000) + 1) / 10.0
+
+
+def parse_cvss_v3_base_score(vector: str) -> float | None:
+    """Compute the FIRST CVSS v3.0/v3.1 base score from a vector string."""
+    if not vector.startswith(("CVSS:3.1/", "CVSS:3.0/")):
+        return None
+    metrics: dict[str, str] = {}
+    for part in vector.split("/")[1:]:
+        if ":" not in part:
+            return None
+        key, value = part.split(":", 1)
+        metrics[key] = value
+    scope = metrics.get("S")
+    if scope not in ("U", "C"):
+        return None
+    try:
+        av = {"N": 0.85, "A": 0.62, "L": 0.55, "P": 0.2}[metrics["AV"]]
+        ac = {"L": 0.77, "H": 0.44}[metrics["AC"]]
+        pr = (
+            {"N": 0.85, "L": 0.62, "H": 0.27}
+            if scope == "U"
+            else {"N": 0.85, "L": 0.68, "H": 0.50}
+        )[metrics["PR"]]
+        ui = {"N": 0.85, "R": 0.62}[metrics["UI"]]
+        cia = {"H": 0.56, "L": 0.22, "N": 0.0}
+        conf, integ, avail = cia[metrics["C"]], cia[metrics["I"]], cia[metrics["A"]]
+    except KeyError:
+        return None
+
+    iss = 1.0 - (1.0 - conf) * (1.0 - integ) * (1.0 - avail)
+    if scope == "U":
+        impact = 6.42 * iss
+    else:
+        impact = 7.52 * (iss - 0.029) - 3.25 * ((iss - 0.02) ** 15)
+    if impact <= 0:
+        return 0.0
+    exploitability = 8.22 * av * ac * pr * ui
+    if scope == "U":
+        return _cvss_v3_roundup(min(impact + exploitability, 10.0))
+    return _cvss_v3_roundup(min(1.08 * (impact + exploitability), 10.0))
+
+
+def _score_to_severity(score: float) -> str:
+    if score >= 9.0:
+        return "CRITICAL"
+    if score >= 7.0:
+        return "HIGH"
+    if score >= 4.0:
+        return "MEDIUM"
+    if score > 0.0:
+        return "LOW"
+    return "UNKNOWN"
+
+
 def _extract_severity(vuln: dict[str, Any]) -> str:
     """Normalize OSV severity to CRITICAL/HIGH/MEDIUM/LOW/UNKNOWN."""
     db_sev = vuln.get("database_specific", {}).get("severity")
@@ -376,20 +435,13 @@ def _extract_severity(vuln: dict[str, Any]) -> str:
         score_raw = item.get("score")
         if not isinstance(score_raw, str):
             continue
-        try:
-            score = float(score_raw)
-        except ValueError:
-            continue
-        if score >= 9.0:
-            candidate = "CRITICAL"
-        elif score >= 7.0:
-            candidate = "HIGH"
-        elif score >= 4.0:
-            candidate = "MEDIUM"
-        elif score > 0.0:
-            candidate = "LOW"
-        else:
-            candidate = "UNKNOWN"
+        score = parse_cvss_v3_base_score(score_raw.strip())
+        if score is None:
+            try:
+                score = float(score_raw)
+            except ValueError:
+                continue
+        candidate = _score_to_severity(score)
         if SEVERITY_RANK[candidate] > SEVERITY_RANK[best]:
             best = candidate
     return best
