@@ -44,14 +44,26 @@ def git_repo(
         yield Path(tmpdir)
 
 
+def git_ls_remote_tags(repo_url: str) -> list[str]:
+    """List tag names from a remote git repository without cloning."""
+    LOG.info("Listing tags for %s", repo_url)
+    output = _run_with_retry(["git", "ls-remote", "--tags", "--refs", "--", repo_url])
+    tags = []
+    for line in output.splitlines():
+        parts = line.split("\t", 1)
+        if len(parts) == 2 and parts[1].startswith("refs/tags/"):
+            tags.append(parts[1].removeprefix("refs/tags/"))
+    return tags
+
+
 @retry(
     retry=retry_if_exception_type(subprocess.CalledProcessError),
     wait=wait_exponential(multiplier=1, min=1, max=180),
     stop=stop_after_attempt(10),
     before_sleep=before_sleep_log(LOG, logging.WARNING),
 )
-def _run_with_retry(cmd: list[str]):
-    parse_output(cmd)
+def _run_with_retry(cmd: list[str]) -> str:
+    return parse_output(cmd)
 
 
 def parse_output(*args, **kwargs):

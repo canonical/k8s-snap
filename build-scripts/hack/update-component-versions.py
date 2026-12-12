@@ -12,6 +12,7 @@ options found in this script.
 
 import argparse
 import logging
+import re
 import sys
 import yaml
 from packaging.version import Version
@@ -38,6 +39,12 @@ KUBERNETES_VERSION_MARKER = "https://dl.k8s.io/release/stable.txt"
 
 # Containerd release branch to track. The most recent tag in the branch will be used.
 CONTAINERD_RELEASE_BRANCH = "release/2.3"
+
+# etcd minor series to track; minor upgrades require explicit migration work.
+ETCD_RELEASE_SEMVER = Version("3.6")
+
+# Root release tags only; excludes Go sub-module tags and pre-releases.
+ETCD_RELEASE_TAG_RE = re.compile(r"^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$")
 
 # Helm release semver limit
 #
@@ -126,6 +133,19 @@ def get_runc_version() -> str:
         return util.read_file(dir / "script/setup/runc-version")
 
 
+def get_etcd_version() -> str:
+    """Get latest etcd version for the pinned minor series."""
+    etcd_repo = util.read_file(COMPONENTS / "etcd/repository")
+    tags = util.git_ls_remote_tags(etcd_repo)
+    root_tags = (tag for tag in tags if ETCD_RELEASE_TAG_RE.match(tag))
+    by_etcd_releases = is_valid_version(ETCD_RELEASE_SEMVER)
+    releases = sorted(filter(by_etcd_releases, map(parse_version, root_tags)))
+    if not releases:
+        raise ValueError(f"No valid etcd releases found for {ETCD_RELEASE_SEMVER}")
+
+    return f"v{releases[-1]}"
+
+
 def get_helm_version() -> str:
     """Get latest version of helm"""
 
@@ -153,6 +173,7 @@ def update_component_versions(dry_run: bool):
         ("cni", get_cni_version),
         ("containerd", get_containerd_version),
         ("runc", get_runc_version),
+        ("etcd", get_etcd_version),
         ("helm", get_helm_version),
     ]:
         LOG.info("Updating version for %s", component)
