@@ -7,8 +7,6 @@ on:
       - "build-scripts/components/*/repository"
       - "build-scripts/hack/check-component-osv.py"
       - ".github/workflows/component-osv-check.yaml"
-  schedule:
-    - cron: "0 8 * * *" # Daily at 08:00 UTC
   workflow_dispatch:
     inputs:
       fail_on:
