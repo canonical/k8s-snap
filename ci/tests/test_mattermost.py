@@ -2,6 +2,7 @@
 # Copyright 2026 Canonical, Ltd.
 #
 import argparse
+import contextlib
 import io
 import json
 import sys
@@ -261,6 +262,220 @@ class MattermostDetailsTablesTests(unittest.TestCase):
 
         self.assertEqual(ctx.exception.code, 2)
         self.assertIn("Post message exceeds 16383 chars", stderr.getvalue())
+
+    def test_post_summary_and_thread_details_posts_webhook_then_threads_reply(self):
+        """The shared helper used by both nightly and security notifications:
+        post the short summary via webhook, look up the post it just created,
+        then thread the full details as a bot reply under it."""
+        calls: list[tuple[str, dict]] = []
+
+        def fake_urlopen(req, timeout=20):
+            calls.append((req.full_url, json.loads(req.data) if req.data else None))
+            if req.full_url.endswith("/posts?page=0&per_page=20"):
+                our_fallback = calls[0][1]["attachments"][0].get("fallback", "")
+                posts = {
+                    "order": ["root-post-id"],
+                    "posts": {
+                        "root-post-id": {
+                            "props": {"attachments": [{"fallback": our_fallback}]}
+                        }
+                    },
+                }
+                body = io.BytesIO(json.dumps(posts).encode())
+            elif req.full_url.endswith("/api/v4/posts"):
+                body = io.BytesIO(json.dumps({"id": "reply-post-id"}).encode())
+            else:
+                body = io.BytesIO(b"ok")
+            return contextlib.nullcontext(body)
+
+        summary_payload = {"attachments": [{"text": "short summary"}]}
+        with patch("cmds.mattermost.urlopen", side_effect=fake_urlopen):
+            mattermost.post_summary_and_thread_details(
+                "https://chat.example.com/hooks/abc",
+                summary_payload,
+                "https://chat.example.com",
+                "tok",
+                "chan-1",
+                "full detail text",
+            )
+
+        urls = [url for url, _ in calls]
+        self.assertEqual(
+            urls,
+            [
+                "https://chat.example.com/hooks/abc",
+                "https://chat.example.com/api/v4/channels/chan-1/posts?page=0&per_page=20",
+                "https://chat.example.com/api/v4/posts",
+            ],
+        )
+        webhook_body = calls[0][1]
+        self.assertEqual(webhook_body, summary_payload)
+        reply_body = calls[2][1]
+        self.assertEqual(reply_body["message"], "full detail text")
+        self.assertEqual(reply_body["root_id"], "root-post-id")
+
+    def test_post_summary_and_thread_details_threads_under_its_own_post_not_a_racing_one(
+        self,
+    ):
+        """Another message can land in the channel between the webhook post and
+        the lookup; the reply must thread under the post we just made, found by
+        matching its attachment fallback, not whichever post is now newest."""
+        # Two runs with identical counts produce identical visible fallback text;
+        # only the per-call random marker tells them apart.
+        summary_payload = {
+            "attachments": [{"fallback": "Security Triage 2026-12-12: 5 alerts"}]
+        }
+        original_fallback = summary_payload["attachments"][0]["fallback"]
+        posted_bodies: list[dict] = []
+
+        def fake_urlopen(req, timeout=20):
+            if req.data:
+                posted_bodies.append(json.loads(req.data))
+            if req.full_url.endswith("/api/v4/posts"):
+                body = io.BytesIO(json.dumps({"id": "reply-post-id"}).encode())
+            elif "/posts?page=0" in req.full_url:
+                # Echo back whatever the webhook post actually carried for our
+                # own post. The decoy is an earlier same-day run that produced
+                # the exact same unmarked visible text (identical counts) --
+                # a plain equality match would pick it over our real post.
+                our_fallback = posted_bodies[0]["attachments"][0]["fallback"]
+                decoy_fallback = original_fallback
+                channel_posts = {
+                    "order": ["earlier-run-today", "our-post"],
+                    "posts": {
+                        "earlier-run-today": {
+                            "message": "",
+                            "props": {"attachments": [{"fallback": decoy_fallback}]},
+                        },
+                        "our-post": {
+                            "message": "",
+                            "props": {"attachments": [{"fallback": our_fallback}]},
+                        },
+                    },
+                }
+                body = io.BytesIO(json.dumps(channel_posts).encode())
+            else:
+                body = io.BytesIO(b"ok")
+            return contextlib.nullcontext(body)
+
+        with patch("cmds.mattermost.urlopen", side_effect=fake_urlopen):
+            mattermost.post_summary_and_thread_details(
+                "https://chat.example.com/hooks/abc",
+                summary_payload,
+                "https://chat.example.com",
+                "tok",
+                "chan-1",
+                "full detail text",
+            )
+
+        reply_body = next(b for b in posted_bodies if "root_id" in b)
+        self.assertEqual(reply_body["root_id"], "our-post")
+
+    def test_post_summary_and_thread_details_retries_until_marker_appears(self):
+        """The webhook post can lag slightly behind the API; retry a few times
+        before giving up, rather than guessing an unrelated post on the first
+        incomplete page."""
+        posted_bodies: list[dict] = []
+        get_calls = {"n": 0}
+
+        def fake_urlopen(req, timeout=20):
+            if req.data:
+                posted_bodies.append(json.loads(req.data))
+            if req.full_url.endswith("/api/v4/posts"):
+                return contextlib.nullcontext(
+                    io.BytesIO(json.dumps({"id": "reply-post-id"}).encode())
+                )
+            if "/posts?page=0" in req.full_url:
+                get_calls["n"] += 1
+                if get_calls["n"] < 3:
+                    # Our post hasn't propagated to this read replica yet.
+                    posts = {
+                        "order": ["unrelated"],
+                        "posts": {"unrelated": {"props": {}}},
+                    }
+                else:
+                    our_fallback = posted_bodies[0]["attachments"][0]["fallback"]
+                    posts = {
+                        "order": ["our-post"],
+                        "posts": {
+                            "our-post": {
+                                "props": {"attachments": [{"fallback": our_fallback}]}
+                            }
+                        },
+                    }
+                return contextlib.nullcontext(io.BytesIO(json.dumps(posts).encode()))
+            return contextlib.nullcontext(io.BytesIO(b"ok"))
+
+        with (
+            patch("cmds.mattermost.urlopen", side_effect=fake_urlopen),
+            patch("cmds.mattermost.time.sleep"),
+        ):
+            mattermost.post_summary_and_thread_details(
+                "https://chat.example.com/hooks/abc",
+                {"attachments": [{"fallback": "Security Triage 2026-12-12: 5 alerts"}]},
+                "https://chat.example.com",
+                "tok",
+                "chan-1",
+                "full detail text",
+            )
+
+        reply_body = next(b for b in posted_bodies if "root_id" in b)
+        self.assertEqual(reply_body["root_id"], "our-post")
+        self.assertEqual(get_calls["n"], 3)
+
+    def test_post_summary_and_thread_details_fails_loudly_when_marker_never_found(self):
+        """If our own post never turns up, fail rather than silently threading
+        the reply under an unrelated post."""
+
+        def fake_urlopen(req, timeout=20):
+            if "/posts?page=0" in req.full_url:
+                posts = {"order": ["unrelated"], "posts": {"unrelated": {"props": {}}}}
+                return contextlib.nullcontext(io.BytesIO(json.dumps(posts).encode()))
+            return contextlib.nullcontext(io.BytesIO(b"ok"))
+
+        with (
+            patch("cmds.mattermost.urlopen", side_effect=fake_urlopen),
+            patch("cmds.mattermost.time.sleep"),
+            patch("sys.stderr", io.StringIO()),
+        ):
+            with self.assertRaises(SystemExit):
+                mattermost.post_summary_and_thread_details(
+                    "https://chat.example.com/hooks/abc",
+                    {"attachments": [{"fallback": "Security Triage: 5 alerts"}]},
+                    "https://chat.example.com",
+                    "tok",
+                    "chan-1",
+                    "full detail text",
+                )
+
+    def test_cmd_results_message_live_run_delegates_to_shared_poster(self):
+        """cmd_results_message must reuse the shared summary+thread helper
+        rather than re-implement the webhook/bot-thread plumbing inline."""
+        entries = [_entry(status="failure")]
+        args = argparse.Namespace(
+            file="-",
+            webhook="https://chat.example.com/hooks/abc",
+            bot_token="tok",
+            server="https://chat.example.com",
+            channel_id="chan-1",
+            title="Nightly",
+            dry_run=False,
+        )
+        with (
+            patch("sys.stdin", io.StringIO(json.dumps(entries))),
+            patch("cmds.mattermost.post_summary_and_thread_details") as mock_post,
+        ):
+            rc = mattermost.cmd_results_message(args)
+
+        self.assertEqual(rc, 0)
+        mock_post.assert_called_once()
+        call_args = mock_post.call_args[0]
+        self.assertEqual(call_args[0], "https://chat.example.com/hooks/abc")
+        self.assertEqual(call_args[1]["channel_id"], "chan-1")
+        self.assertEqual(call_args[2], "https://chat.example.com")
+        self.assertEqual(call_args[3], "tok")
+        self.assertEqual(call_args[4], "chan-1")
+        self.assertIn("### Channel Matrix", call_args[5])
 
     def test_cmd_results_message_dry_run_prints_summary_and_tables(self):
         entries = [_entry(status="failure")]
