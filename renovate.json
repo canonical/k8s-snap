@@ -12,6 +12,10 @@
     "ci/requirements-release.txt",
     "ci/requirements-semgrep.txt"
   ],
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "enabled": true
+  },
   "packageRules": [
     {
       "matchManagers": [
