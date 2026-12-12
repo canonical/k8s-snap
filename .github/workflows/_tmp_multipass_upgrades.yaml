@@ -14,14 +14,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - test_name: test_version_upgrades
-            node_id: tests/test_version_upgrades.py::test_version_upgrades
           - test_name: test_version_downgrades_with_rollback
             node_id: tests/test_version_upgrades.py::test_version_downgrades_with_rollback
-          - test_name: test_feature_upgrades_inplace
-            node_id: tests/test_version_upgrades.py::test_feature_upgrades_inplace
-          - test_name: test_feature_upgrades_rollout_upgrade
-            node_id: tests/test_version_upgrades.py::test_feature_upgrades_rollout_upgrade
     uses: $/.github/workflows/e2e-tests.yaml
     with:
       arch: amd64
