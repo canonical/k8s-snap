@@ -271,8 +271,17 @@ class MattermostDetailsTablesTests(unittest.TestCase):
 
         def fake_urlopen(req, timeout=20):
             calls.append((req.full_url, json.loads(req.data) if req.data else None))
-            if req.full_url.endswith("/posts?page=0&per_page=10"):
-                body = io.BytesIO(json.dumps({"order": ["root-post-id"]}).encode())
+            if req.full_url.endswith("/posts?page=0&per_page=20"):
+                our_fallback = calls[0][1]["attachments"][0].get("fallback", "")
+                posts = {
+                    "order": ["root-post-id"],
+                    "posts": {
+                        "root-post-id": {
+                            "props": {"attachments": [{"fallback": our_fallback}]}
+                        }
+                    },
+                }
+                body = io.BytesIO(json.dumps(posts).encode())
             elif req.full_url.endswith("/api/v4/posts"):
                 body = io.BytesIO(json.dumps({"id": "reply-post-id"}).encode())
             else:
@@ -295,7 +304,7 @@ class MattermostDetailsTablesTests(unittest.TestCase):
             urls,
             [
                 "https://chat.example.com/hooks/abc",
-                "https://chat.example.com/api/v4/channels/chan-1/posts?page=0&per_page=10",
+                "https://chat.example.com/api/v4/channels/chan-1/posts?page=0&per_page=20",
                 "https://chat.example.com/api/v4/posts",
             ],
         )
@@ -361,6 +370,83 @@ class MattermostDetailsTablesTests(unittest.TestCase):
 
         reply_body = next(b for b in posted_bodies if "root_id" in b)
         self.assertEqual(reply_body["root_id"], "our-post")
+
+    def test_post_summary_and_thread_details_retries_until_marker_appears(self):
+        """The webhook post can lag slightly behind the API; retry a few times
+        before giving up, rather than guessing an unrelated post on the first
+        incomplete page."""
+        posted_bodies: list[dict] = []
+        get_calls = {"n": 0}
+
+        def fake_urlopen(req, timeout=20):
+            if req.data:
+                posted_bodies.append(json.loads(req.data))
+            if req.full_url.endswith("/api/v4/posts"):
+                return contextlib.nullcontext(
+                    io.BytesIO(json.dumps({"id": "reply-post-id"}).encode())
+                )
+            if "/posts?page=0" in req.full_url:
+                get_calls["n"] += 1
+                if get_calls["n"] < 3:
+                    # Our post hasn't propagated to this read replica yet.
+                    posts = {
+                        "order": ["unrelated"],
+                        "posts": {"unrelated": {"props": {}}},
+                    }
+                else:
+                    our_fallback = posted_bodies[0]["attachments"][0]["fallback"]
+                    posts = {
+                        "order": ["our-post"],
+                        "posts": {
+                            "our-post": {
+                                "props": {"attachments": [{"fallback": our_fallback}]}
+                            }
+                        },
+                    }
+                return contextlib.nullcontext(io.BytesIO(json.dumps(posts).encode()))
+            return contextlib.nullcontext(io.BytesIO(b"ok"))
+
+        with (
+            patch("cmds.mattermost.urlopen", side_effect=fake_urlopen),
+            patch("cmds.mattermost.time.sleep"),
+        ):
+            mattermost.post_summary_and_thread_details(
+                "https://chat.example.com/hooks/abc",
+                {"attachments": [{"fallback": "Security Triage 2026-12-12: 5 alerts"}]},
+                "https://chat.example.com",
+                "tok",
+                "chan-1",
+                "full detail text",
+            )
+
+        reply_body = next(b for b in posted_bodies if "root_id" in b)
+        self.assertEqual(reply_body["root_id"], "our-post")
+        self.assertEqual(get_calls["n"], 3)
+
+    def test_post_summary_and_thread_details_fails_loudly_when_marker_never_found(self):
+        """If our own post never turns up, fail rather than silently threading
+        the reply under an unrelated post."""
+
+        def fake_urlopen(req, timeout=20):
+            if "/posts?page=0" in req.full_url:
+                posts = {"order": ["unrelated"], "posts": {"unrelated": {"props": {}}}}
+                return contextlib.nullcontext(io.BytesIO(json.dumps(posts).encode()))
+            return contextlib.nullcontext(io.BytesIO(b"ok"))
+
+        with (
+            patch("cmds.mattermost.urlopen", side_effect=fake_urlopen),
+            patch("cmds.mattermost.time.sleep"),
+            patch("sys.stderr", io.StringIO()),
+        ):
+            with self.assertRaises(SystemExit):
+                mattermost.post_summary_and_thread_details(
+                    "https://chat.example.com/hooks/abc",
+                    {"attachments": [{"fallback": "Security Triage: 5 alerts"}]},
+                    "https://chat.example.com",
+                    "tok",
+                    "chan-1",
+                    "full detail text",
+                )
 
     def test_cmd_results_message_live_run_delegates_to_shared_poster(self):
         """cmd_results_message must reuse the shared summary+thread helper

@@ -16,6 +16,7 @@ import json
 import os
 import secrets
 import sys
+import time
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -394,6 +395,25 @@ def _post_bot(
         raise SystemExit(2)
 
 
+_ROOT_POST_LOOKUP_ATTEMPTS = 5
+_ROOT_POST_LOOKUP_PAGE_SIZE = 20
+_ROOT_POST_LOOKUP_RETRY_SECONDS = 1
+
+
+def _get_recent_posts(server: str, token: str, channel_id: str) -> dict:
+    req = Request(
+        f"{server.rstrip('/')}/api/v4/channels/{channel_id}/posts"
+        f"?page=0&per_page={_ROOT_POST_LOOKUP_PAGE_SIZE}",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    try:
+        with urlopen(req, timeout=20) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except (HTTPError, URLError) as e:
+        print(f"Error fetching recent posts: {e}", file=sys.stderr)
+        raise SystemExit(2)
+
+
 def _find_root_post_id(
     server: str, token: str, channel_id: str, fallback_marker: Optional[str]
 ) -> str:
@@ -402,31 +422,28 @@ def _find_root_post_id(
 
     A webhook post carries no post ID in its response, so we look it up by a
     marker embedded in its attachment's `fallback` text among the channel's
-    recent posts, rather than assuming it's the newest post in the channel --
-    another message (including another run with identical-looking output) can
-    land between the webhook call and this lookup.
+    recent posts. Retries a few times, since the webhook post can briefly lag
+    behind the API, and fails rather than guessing an unrelated post if our
+    own marker never turns up.
     """
-    req = Request(
-        f"{server.rstrip('/')}/api/v4/channels/{channel_id}/posts?page=0&per_page=10",
-        headers={"Authorization": f"Bearer {token}"},
-    )
-    try:
-        with urlopen(req, timeout=20) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except (HTTPError, URLError) as e:
-        print(f"Error fetching last post: {e}", file=sys.stderr)
-        raise SystemExit(2)
-    post_order = data.get("order", [])
-    if not post_order:
-        print("Error: no post found for threading", file=sys.stderr)
-        raise SystemExit(2)
-    if fallback_marker:
+    attempts = _ROOT_POST_LOOKUP_ATTEMPTS if fallback_marker else 1
+    for attempt in range(attempts):
+        data = _get_recent_posts(server, token, channel_id)
+        post_order = data.get("order", [])
+        if not fallback_marker:
+            if not post_order:
+                print("Error: no post found for threading", file=sys.stderr)
+                raise SystemExit(2)
+            return post_order[0]
         posts = data.get("posts", {})
         for post_id in post_order:
             attachments = posts.get(post_id, {}).get("props", {}).get("attachments", [])
             if any(fallback_marker in a.get("fallback", "") for a in attachments):
                 return post_id
-    return post_order[0]
+        if attempt < attempts - 1:
+            time.sleep(_ROOT_POST_LOOKUP_RETRY_SECONDS)
+    print("Error: our own post never turned up for threading", file=sys.stderr)
+    raise SystemExit(2)
 
 
 def post_summary_and_thread_details(
