@@ -145,7 +145,10 @@ If the issue indicates a problem with the configuration of the services on the
 node, examine the arguments used to run these services.
 
 The arguments of a service on the failing node can be examined by reading the
-file located at `/var/snap/k8s/common/args/<service>`.
+file located at `/var/snap/k8s/common/args/<service>`. The kubelet also reads
+its configuration from `/var/snap/k8s/common/args/kubelet-config.yaml` and the
+drop-in files in `/var/snap/k8s/common/args/kubelet-config.d/`, see
+[how to configure the kubelet].
 
 ### Investigate system pods' health
 
@@ -544,3 +547,4 @@ troubleshooting a Kubernetes cluster.
 [lxd-install]: /snap/howto/install/lxd.md
 [how-to-containerd]: /snap/howto/install/dev-env.md/#containerd
 [reported here]: https://github.com/cilium/cilium/issues/30889
+[how to configure the kubelet]: /snap/howto/kubelet-config.md

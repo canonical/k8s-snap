@@ -5,6 +5,7 @@ import logging
 from typing import List
 
 import pytest
+import yaml
 from test_util import config, harness, tags, util
 
 LOG = logging.getLogger(__name__)
@@ -166,11 +167,11 @@ def test_dns_cluster_dns_propagates_to_late_joiners(
     including cluster-dns=<CoreDNS ClusterIP>. A bare Watch established *after*
     the ConfigMap was created does not synthesise an ADDED event for the
     pre-existing object, so on the joining node NodeConfigurationController
-    would never reconcile kubelet with --cluster-dns. The fix seeds WatchConfigMap
-    with a Get before starting the Watch, and additionally writes kubelet args +
+    would never reconcile kubelet with clusterDNS. The fix seeds WatchConfigMap
+    with a Get before starting the Watch, and additionally writes the kubelet configuration +
     restarts kubelet locally on the node that reconciles CoreDNS. This test joins
     a control-plane and a worker node *after* DNS is ready and asserts every node
-    ends up with --cluster-dns pointing at the CoreDNS service IP.
+    ends up with clusterDNS pointing at the CoreDNS service IP.
     """
     initial_node = instances[0]
     joining_cplane_node = instances[1]
@@ -209,16 +210,15 @@ def test_dns_cluster_dns_propagates_to_late_joiners(
 
     util.wait_until_k8s_ready(initial_node, instances)
 
-    # Every node's kubelet args file must end up with --cluster-dns set to the
+    # Every node's dynamic kubelet configuration must end up with clusterDNS set to the
     # CoreDNS ClusterIP. Before the fix, the joining nodes'
     # NodeConfigurationController would miss the pre-existing ConfigMap's
-    # initial state and this arg would never be written.
-    expected_arg = f'--cluster-dns="{coredns_ip}"'
+    # initial state and this setting would never be written.
     for instance in instances:
-        LOG.info("Asserting --cluster-dns on node %s", instance.id)
+        LOG.info("Asserting clusterDNS on node %s", instance.id)
         util.stubbornly(retries=12, delay_s=5).on(instance).until(
-            lambda p: expected_arg in p.stdout.decode()
-        ).exec(["cat", "/var/snap/k8s/common/args/kubelet"])
+            lambda p: yaml.safe_load(p.stdout).get("clusterDNS") == [coredns_ip]
+        ).exec(["cat", config.KUBELET_DYNAMIC_CONFIG_FILE])
 
     # End-to-end sanity: schedule a pod on the late-joined worker and verify
     # its /etc/resolv.conf points at the CoreDNS ClusterIP. This is the actual
