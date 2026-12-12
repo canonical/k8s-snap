@@ -447,48 +447,90 @@ def _extract_severity(vuln: dict[str, Any]) -> str:
     return best
 
 
+@dataclass(frozen=True)
+class _SemVerSegment:
+    introduced: SemVer
+    end: SemVer | None
+    end_kind: str  # "fixed", "last_affected", or "open"
+    fixed_raw: str | None = None
+
+    def contains(self, version: SemVer) -> bool:
+        if version < self.introduced:
+            return False
+        if self.end is None:
+            return True
+        if self.end_kind == "fixed":
+            return version < self.end
+        return version <= self.end
+
+
+def _extract_package_segments(
+    vulns: list[dict[str, Any]],
+    queried_packages: set[tuple[str, str]],
+) -> list[_SemVerSegment]:
+    """Collect SEMVER affected segments for queried packages across aliased advisories."""
+    segments: list[_SemVerSegment] = []
+    for vuln in vulns:
+        for affected in vuln.get("affected", []) or []:
+            pkg = affected.get("package", {})
+            key = (pkg.get("ecosystem", ""), pkg.get("name", ""))
+            if key not in queried_packages:
+                continue
+            for rng in affected.get("ranges", []) or []:
+                if rng.get("type") != "SEMVER":
+                    continue
+                intro_bound: SemVer | None = None
+                for event in rng.get("events", []) or []:
+                    if "introduced" in event:
+                        if intro_bound is not None:
+                            segments.append(_SemVerSegment(intro_bound, None, "open"))
+                        intro_bound = _parse_osv_bound(str(event["introduced"]))
+                    elif "fixed" in event:
+                        fixed_raw = str(event["fixed"])
+                        fixed_sv = parse_semver(fixed_raw)
+                        if intro_bound is not None and fixed_sv is not None:
+                            segments.append(
+                                _SemVerSegment(
+                                    intro_bound, fixed_sv, "fixed", fixed_raw
+                                )
+                            )
+                        intro_bound = None
+                    elif "last_affected" in event:
+                        last_sv = parse_semver(str(event["last_affected"]))
+                        if intro_bound is not None and last_sv is not None:
+                            segments.append(
+                                _SemVerSegment(intro_bound, last_sv, "last_affected")
+                            )
+                        intro_bound = None
+                if intro_bound is not None:
+                    segments.append(_SemVerSegment(intro_bound, None, "open"))
+    return segments
+
+
 def _extract_fixed_versions(
-    vuln: dict[str, Any],
+    vulns: list[dict[str, Any]],
     queried_packages: set[tuple[str, str]],
     queried_semver: SemVer,
 ) -> list[str]:
-    """Return SemVer fixed versions that resolve the vulnerability for queried_semver."""
-    fixes: set[str] = set()
-    for affected in vuln.get("affected", []) or []:
-        pkg = affected.get("package", {})
-        key = (pkg.get("ecosystem", ""), pkg.get("name", ""))
-        if key not in queried_packages:
-            continue
-        for rng in affected.get("ranges", []) or []:
-            if rng.get("type") != "SEMVER":
-                continue
-            intro_bound: SemVer | None = None
-            has_intro = False
-            for event in rng.get("events", []) or []:
-                if "introduced" in event:
-                    intro_bound = _parse_osv_bound(str(event["introduced"]))
-                    has_intro = True
-                elif "fixed" in event:
-                    fixed_raw = str(event["fixed"])
-                    fixed_sv = parse_semver(fixed_raw)
-                    if (
-                        has_intro
-                        and intro_bound is not None
-                        and fixed_sv is not None
-                        and intro_bound <= queried_semver < fixed_sv
-                    ):
-                        fixes.add(fixed_raw)
-                    has_intro = False
-                    intro_bound = None
-                elif "last_affected" in event:
-                    has_intro = False
-                    intro_bound = None
-    return sorted(
-        fixes,
-        key=lambda v: (
-            parse_semver(v).sort_key() if parse_semver(v) else (0, 0, 0, 0, ())
-        ),
-    )
+    """Return fixed versions that resolve all affected queried packages for queried_semver."""
+    segments = _extract_package_segments(vulns, queried_packages)
+    enclosing = [seg for seg in segments if seg.contains(queried_semver)]
+    candidates: dict[SemVer, str] = {}
+    for seg in enclosing:
+        if (
+            seg.end_kind == "fixed"
+            and seg.end is not None
+            and seg.fixed_raw is not None
+        ):
+            candidates[seg.end] = seg.fixed_raw
+
+    # Keep only candidate fixes that leave no queried package in this advisory still affected.
+    resolved = [
+        raw
+        for sv, raw in sorted(candidates.items(), key=lambda item: item[0].sort_key())
+        if not any(seg.contains(sv) for seg in segments)
+    ]
+    return resolved
 
 
 def _merge_component_vulns(
@@ -547,17 +589,7 @@ def _merge_component_vulns(
             key=lambda s: SEVERITY_RANK[s],
         )
 
-        fixed_set: set[str] = set()
-        for member in members:
-            fixed_set.update(
-                _extract_fixed_versions(member, queried_packages, spec.semver)
-            )
-        fixed_versions = sorted(
-            fixed_set,
-            key=lambda v: (
-                parse_semver(v).sort_key() if parse_semver(v) else (0, 0, 0, 0, ())
-            ),
-        )
+        fixed_versions = _extract_fixed_versions(members, queried_packages, spec.semver)
 
         # Prefer GHSA summary when available since it usually carries the full advisory title.
         ordered_members = sorted(

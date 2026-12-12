@@ -297,6 +297,110 @@ class CheckComponentOsvTests(unittest.TestCase):
         }
         self.assertEqual(self.mod._extract_severity(vuln_critical), "CRITICAL")
 
+    def test_multi_package_fix_requires_resolving_all_affected_packages(self):
+        spec = self.mod.ComponentSpec(
+            name="etcd",
+            raw_version="v3.6.6",
+            repository="https://github.com/etcd-io/etcd",
+            osv_version="3.6.6",
+            semver=self.mod.parse_semver("v3.6.6"),
+            packages=(
+                ("Go", "go.etcd.io/etcd/v3"),
+                ("Go", "go.etcd.io/etcd/server/v3"),
+            ),
+        )
+        split_fix_vulns = {
+            "GHSA-1111-2222-3333": {
+                "id": "GHSA-1111-2222-3333",
+                "aliases": ["CVE-2026-88888", "GO-2026-8888"],
+                "summary": "Split fix advisory",
+                "database_specific": {"severity": "HIGH"},
+                "affected": [
+                    {
+                        "package": {"ecosystem": "Go", "name": "go.etcd.io/etcd/v3"},
+                        "ranges": [
+                            {
+                                "type": "SEMVER",
+                                "events": [
+                                    {"introduced": "3.6.0"},
+                                    {"fixed": "3.6.13"},
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            },
+            "GO-2026-8888": {
+                "id": "GO-2026-8888",
+                "aliases": ["CVE-2026-88888", "GHSA-1111-2222-3333"],
+                "affected": [
+                    {
+                        "package": {
+                            "ecosystem": "Go",
+                            "name": "go.etcd.io/etcd/server/v3",
+                        },
+                        "ranges": [
+                            {
+                                "type": "SEMVER",
+                                "events": [
+                                    {"introduced": "3.6.0"},
+                                    {"fixed": "3.6.14"},
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            },
+        }
+        reports = self.mod.check_components(
+            [spec],
+            lambda _q: [["GHSA-1111-2222-3333"], ["GO-2026-8888"]],
+            split_fix_vulns.__getitem__,
+        )
+        self.assertEqual(len(reports[0].fixable), 1)
+        self.assertEqual(reports[0].fixable[0].fixed_versions, ["3.6.14"])
+
+        partial_unfixed_vulns = {
+            "GHSA-1111-2222-4444": {
+                "id": "GHSA-1111-2222-4444",
+                "aliases": ["CVE-2026-77777", "GO-2026-7777"],
+                "affected": [
+                    {
+                        "package": {"ecosystem": "Go", "name": "go.etcd.io/etcd/v3"},
+                        "ranges": [
+                            {
+                                "type": "SEMVER",
+                                "events": [
+                                    {"introduced": "3.6.0"},
+                                    {"fixed": "3.6.13"},
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            },
+            "GO-2026-7777": {
+                "id": "GO-2026-7777",
+                "aliases": ["CVE-2026-77777", "GHSA-1111-2222-4444"],
+                "affected": [
+                    {
+                        "package": {
+                            "ecosystem": "Go",
+                            "name": "go.etcd.io/etcd/server/v3",
+                        },
+                        "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}]}],
+                    }
+                ],
+            },
+        }
+        reports = self.mod.check_components(
+            [spec],
+            lambda _q: [["GHSA-1111-2222-4444"], ["GO-2026-7777"]],
+            partial_unfixed_vulns.__getitem__,
+        )
+        self.assertEqual(reports[0].fixable, [])
+        self.assertEqual(len(reports[0].unfixed), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
