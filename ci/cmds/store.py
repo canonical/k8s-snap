@@ -298,6 +298,12 @@ def cmd_list_channels(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 1
+        if not allowed_branches:
+            print(
+                f"no release-X.Y branches found on git remote '{remote}'",
+                file=sys.stderr,
+            )
+            return 1
 
     release_channels = list_release_channels(
         info,

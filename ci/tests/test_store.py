@@ -358,6 +358,33 @@ class StoreQueryTests(unittest.TestCase):
                 ],
             )
 
+    def test_cmd_list_channels_fails_when_zero_git_release_branches_found(self):
+        info = {
+            "channel-map": [
+                _channel_entry("1.36-classic/edge", "1.36-classic", "edge"),
+                _channel_entry("edge", "latest", "edge"),
+            ]
+        }
+        args = argparse.Namespace(
+            kind="snap",
+            name="k8s",
+            arch=["amd64"],
+            flavor="classic",
+            risk="edge",
+            include=["latest/edge"],
+            require_git_branch=True,
+            git_remote="origin",
+            format="branches",
+        )
+        err = io.StringIO()
+        with patch.object(store, "query_info", return_value=info), patch.object(
+            store, "list_git_release_branches", return_value=set()
+        ), redirect_stderr(err):
+            rc = store.cmd_list_channels(args)
+
+        self.assertEqual(rc, 1)
+        self.assertIn("no release-X.Y branches found", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
