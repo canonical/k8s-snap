@@ -149,6 +149,7 @@ def _parse_proc_status(raw: str) -> dict:
 
 def _verify_strict_pod_confinement(instance: harness.Instance) -> None:
     """Verify strict pod AppArmor stacking, default seccomp, and capability ceiling."""
+    snap_profile = f"snap.{config.SNAP_NAME}.containerd"
     cilium_attr = instance.exec(
         [
             "k8s",
@@ -168,8 +169,8 @@ def _verify_strict_pod_confinement(instance: harness.Instance) -> None:
     ).stdout.strip()
     LOG.info("Strict privileged cilium-agent AppArmor label: %s", cilium_attr)
     assert (
-        "snap.k8s.containerd" in cilium_attr
-    ), f"Expected privileged cilium-agent under snap.k8s.containerd, got {cilium_attr!r}"
+        snap_profile in cilium_attr
+    ), f"Expected privileged cilium-agent under {snap_profile}, got {cilium_attr!r}"
 
     # Non-root with NoNewPrivileges, which allows stacking a profile but not replacing it.
     pod_manifest = """apiVersion: v1
@@ -211,7 +212,7 @@ spec:
         ).stdout.strip()
         LOG.info("Strict non-root pod AppArmor label of %s: %s", path, attr)
         assert (
-            attr == "cri-containerd.apparmor.d//&snap.k8s.containerd (enforce)"
+            attr == f"cri-containerd.apparmor.d//&{snap_profile} (enforce)"
         ), f"Expected {path} stacked on the snap profile, got {attr!r}"
 
     pod_status = _parse_proc_status(
