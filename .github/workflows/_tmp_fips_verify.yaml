@@ -1,0 +1,65 @@
+name: Tmp FIPS Final Verify
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  fips-lxd-smoke:
+    name: Verify FIPS LXD Smoke
+    uses: ./.github/workflows/e2e-tests.yaml
+    with:
+      arch: "amd64"
+      os: "ubuntu:22.04"
+      channel: "latest/edge"
+      substrate: "lxd"
+      default-runner: "self-hosted-linux-amd64-jammy-medium-fips"
+      runner-tags: "{}"
+      test-tags: "pull_request"
+      parallel: false
+      skip-artifacts: true
+      test-collection-branch: ${{ github.head_ref }}
+      extra-test-args: "-k test_smoke"
+      extra-test-env: "TEST_REQUIRE_FIPS=1"
+
+  fips-lxd-stig:
+    name: Verify FIPS LXD STIG Clustering
+    uses: ./.github/workflows/e2e-tests.yaml
+    with:
+      arch: "amd64"
+      os: "ubuntu:22.04"
+      channel: "latest/edge"
+      substrate: "lxd"
+      default-runner: "self-hosted-linux-amd64-jammy-medium-fips"
+      runner-tags: "{}"
+      test-tags: "pull_request"
+      parallel: false
+      skip-artifacts: true
+      test-collection-branch: ${{ github.head_ref }}
+      extra-test-args: "-k test_disa_stig_clustering"
+      extra-test-env: "TEST_REQUIRE_FIPS=1"
+
+  disa-stig-multipass:
+    name: Verify DISA-STIG Multipass
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ["jammy", "noble"]
+    uses: ./.github/workflows/e2e-tests.yaml
+    with:
+      arch: "amd64"
+      os: ${{ matrix.os }}
+      channel: "latest/edge"
+      substrate: "multipass"
+      runner-tags: "{}"
+      test-tags: "pull_request"
+      parallel: false
+      skip-artifacts: true
+      test-collection-branch: ${{ github.head_ref }}
+      extra-test-args: "-k test_smoke"
+      extra-test-env: "TEST_MULTIPASS_CLOUD_INIT=ubuntu-pro-fips-stig-${{ matrix.os }}.yaml,TEST_MULTIPASS_REBOOT_AFTER_CLOUD_INIT=1,TEST_REQUIRE_FIPS=1,TEST_USE_LOCAL_MIRROR=0,TEST_PRELOAD_SNAPS=0"
+    secrets:
+      UBUNTU_PRO_TOKEN: ${{ secrets.UBUNTU_PRO_TOKEN }}
