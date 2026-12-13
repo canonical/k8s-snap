@@ -1,0 +1,142 @@
+name: 'Setup LXD'
+description: 'Install and configure LXD on the runner with snapd recovery retries.'
+inputs:
+  channel:
+    description: 'Snap channel to install LXD from.'
+    required: false
+    default: 'latest/candidate'
+  group:
+    description: 'Name of the group granted access to LXD.'
+    required: false
+    default: 'adm'
+  preseed:
+    description: 'Preseed YAML to use when initializing LXD.'
+    required: false
+    default: ''
+  bridges:
+    description: 'Comma-separated list of LXD bridges to allow through DOCKER-USER.'
+    required: false
+    default: 'lxdbr0'
+  max_attempts:
+    description: 'Maximum number of setup attempts.'
+    required: false
+    default: '2'
+  timeout_minutes:
+    description: 'Per-attempt timeout, in minutes.'
+    required: false
+    default: '10'
+runs:
+  using: 'composite'
+  steps:
+    - name: Install and configure LXD
+      shell: bash
+      env:
+        LXD_CHANNEL: ${{ inputs.channel }}
+        LXD_GROUP: ${{ inputs.group }}
+        LXD_PRESEED: ${{ inputs.preseed }}
+        LXD_BRIDGES: ${{ inputs.bridges }}
+        LXD_MAX_ATTEMPTS: ${{ inputs.max_attempts }}
+        LXD_TIMEOUT_MINUTES: ${{ inputs.timeout_minutes }}
+      run: |
+        set -euo pipefail
+
+        if ! [[ "$LXD_MAX_ATTEMPTS" =~ ^[1-9][0-9]*$ ]]; then
+          echo "::error::max_attempts must be a positive integer, got: $LXD_MAX_ATTEMPTS"
+          exit 1
+        fi
+        if ! [[ "$LXD_TIMEOUT_MINUTES" =~ ^[1-9][0-9]*$ ]]; then
+          echo "::error::timeout_minutes must be a positive integer, got: $LXD_TIMEOUT_MINUTES"
+          exit 1
+        fi
+
+        setup_lxd() {
+          if snap list lxd >/dev/null 2>&1; then
+            sudo snap refresh lxd --channel="$LXD_CHANNEL"
+          else
+            sudo snap install lxd --channel="$LXD_CHANNEL"
+          fi
+
+          # Ignore terminal statuses so aborted retries do not stall.
+          while [ -n "$((snap changes lxd 2>/dev/null || true) | awk '/^[0-9]+/ {if ($2 == "Do" || $2 == "Doing" || $2 == "Undo" || $2 == "Undoing" || $2 == "Abort") print $2}')" ]; do
+            echo "Waiting for snap changes on LXD to finish..."
+            sleep 1
+          done
+          sudo snap set lxd "daemon.group=$LXD_GROUP"
+
+          sudo lxd waitready
+          if [[ -z "$LXD_PRESEED" ]]; then
+            sudo lxd init --auto
+            sudo lxc config set images.compression_algorithm none
+          else
+            sudo lxd init --preseed <<< "$LXD_PRESEED"
+          fi
+
+          if [[ -n "$LXD_BRIDGES" ]]; then
+            local raw_bridge bridge
+            local -a bridges=()
+            IFS=',' read -ra bridges <<< "$LXD_BRIDGES"
+            for raw_bridge in "${bridges[@]}"; do
+              bridge="${raw_bridge#"${raw_bridge%%[![:space:]]*}"}"
+              bridge="${bridge%"${bridge##*[![:space:]]}"}"
+              if [[ -z "$bridge" ]]; then
+                continue
+              fi
+              if sudo iptables -nL DOCKER-USER >/dev/null 2>&1; then
+                sudo iptables -C DOCKER-USER -i "$bridge" -j ACCEPT 2>/dev/null || \
+                  sudo iptables -I DOCKER-USER -i "$bridge" -j ACCEPT
+                sudo iptables -C DOCKER-USER -o "$bridge" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || \
+                  sudo iptables -I DOCKER-USER -o "$bridge" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+              fi
+              if sudo ip6tables -nL DOCKER-USER >/dev/null 2>&1; then
+                sudo ip6tables -C DOCKER-USER -i "$bridge" -j ACCEPT 2>/dev/null || \
+                  sudo ip6tables -I DOCKER-USER -i "$bridge" -j ACCEPT
+                sudo ip6tables -C DOCKER-USER -o "$bridge" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || \
+                  sudo ip6tables -I DOCKER-USER -o "$bridge" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+              fi
+            done
+          fi
+        }
+
+        cleanup_snapd() {
+          sudo systemctl stop snapd.service snapd.socket || true
+          sudo systemctl start snapd.socket snapd.service || true
+          local id i snap_output changes
+          while IFS= read -r id; do
+            [ -n "$id" ] || continue
+            echo "Aborting in-flight snap change $id..."
+            sudo snap abort "$id" || true
+          done < <((snap changes 2>/dev/null || true) | awk '/^[0-9]+/ {if ($2 == "Doing" || $2 == "Do" || $2 == "Undo" || $2 == "Undoing" || $2 == "Abort") print $1}')
+          echo "Waiting for in-flight snap changes to settle..."
+          for ((i = 1; i <= 36; i++)); do
+            if ! snap_output="$(snap changes 2>/dev/null)"; then
+              echo "snapd not ready yet ($i/36); retrying..."
+              sleep 5
+              continue
+            fi
+            changes="$(awk '/^[0-9]+/ {if ($2 == "Doing" || $2 == "Do" || $2 == "Undo" || $2 == "Undoing" || $2 == "Abort") print $1, $2}' <<< "$snap_output")"
+            if [ -z "$changes" ]; then
+              echo "All snap changes settled."
+              break
+            fi
+            echo "Still in progress ($i/36): $changes"
+            sleep 5
+          done
+          snap changes || true
+        }
+
+        export -f setup_lxd cleanup_snapd
+
+        for ((attempt = 1; attempt <= LXD_MAX_ATTEMPTS; attempt++)); do
+          echo "Setting up LXD (attempt ${attempt}/${LXD_MAX_ATTEMPTS}, channel=${LXD_CHANNEL})..."
+          status=0
+          timeout -k 10s "${LXD_TIMEOUT_MINUTES}m" bash -euo pipefail -c setup_lxd || status=$?
+          if [[ "$status" -eq 0 ]]; then
+            exit 0
+          fi
+          if [[ "$attempt" -eq "$LXD_MAX_ATTEMPTS" ]]; then
+            echo "::error::Setup LXD failed after ${LXD_MAX_ATTEMPTS} attempts (last exit code: ${status})"
+            exit 1
+          fi
+          echo "Setup LXD attempt ${attempt}/${LXD_MAX_ATTEMPTS} failed (exit code: ${status}); recovering snapd before retry..."
+          timeout -k 10s 5m bash -euo pipefail -c cleanup_snapd || true
+        done
