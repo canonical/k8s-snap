@@ -38,6 +38,7 @@ class MultipassHarness(Harness):
         self.memory = config.MULTIPASS_MEMORY
         self.disk = config.MULTIPASS_DISK
         self.cloud_init = config.MULTIPASS_CLOUD_INIT
+        self.reboot_after_cloud_init = config.MULTIPASS_REBOOT_AFTER_CLOUD_INIT
         self.instances = set()
 
         LOG.debug("Configured Multipass substrate (image %s)", self.image)
@@ -176,6 +177,10 @@ class MultipassHarness(Harness):
             raise HarnessError(f"Failed to create multipass VM {instance_id}") from e
 
         self.instances.add(instance_id)
+
+        # TODO(multipass): revert once canonical/multipass#4199, #5476, and #5616 are fixed.
+        if self.cloud_init and self.reboot_after_cloud_init:
+            self.restart_instance(instance_id)
 
         instance = Instance(self, instance_id)
         stubbornly(retries=5, delay_s=5).on(instance).exec(
