@@ -91,6 +91,15 @@ on:
           Maximum number of parallel jobs to run
         default: 100
         type: number
+      default-runner:
+        description: Optional default runner label for test jobs when runner-tags does not override a test
+        type: string
+        required: false
+        default: ""
+      skip-artifacts:
+        description: Skip collecting and uploading GitHub Actions artifacts (use on Ubuntu Pro/FIPS runners)
+        type: boolean
+        default: false
       upload-results:
         description: Whether to upload per-test JSON artifacts
         type: boolean
@@ -98,9 +107,6 @@ on:
     secrets:
       UBUNTU_PRO_TOKEN:
         description: An optional Ubuntu Pro token to use for multipass tests
-        required: false
-      LAUNCHPAD_K8S_CI_BOT_PASSWORD:
-        description: Password for the k8s-team-ci bot on Launchpad, used for DISA-STIG tests
         required: false
 
   workflow_dispatch:
@@ -252,7 +258,7 @@ jobs:
   run-tests:
     name: ${{ matrix.test }}
     needs: prepare
-    runs-on: ${{ fromJson(needs.prepare.outputs.test-runners)[matrix.test] || (inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
+    runs-on: ${{ fromJson(needs.prepare.outputs.test-runners)[matrix.test] || inputs.default-runner || (inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
     # Backstop below GitHub's silent 360min default.
     timeout-minutes: 240
     strategy:
@@ -264,7 +270,9 @@ jobs:
       - name: Node Cleanup
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo docker image prune --all --force
+          if command -v docker >/dev/null 2>&1; then
+            sudo docker image prune --all --force
+          fi
       - name: Check out code
         timeout-minutes: 10
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -421,7 +429,7 @@ jobs:
           TEST_LXD_IMAGE: ${{ inputs.os }}
           TEST_MULTIPASS_IMAGE: ${{ inputs.os }}
           TEST_FLAVOR: ${{ inputs.flavor }}
-          TEST_INSPECTION_REPORTS_DIR: ${{ github.workspace }}/inspection-reports/${{ env.test_name }}
+          TEST_INSPECTION_REPORTS_DIR: ${{ !inputs.skip-artifacts && format('{0}/inspection-reports/{1}', github.workspace, env.test_name) || '' }}
           TEST_VERSION_UPGRADE_CHANNELS: ${{ github.event_name == 'pull_request' && 'recent 2' || 'recent 6' }}
           TEST_VERSION_DOWNGRADE_CHANNELS: ${{ github.event_name == 'pull_request' && 'recent 2' || 'recent 6' }}
           TEST_VERSION_UPGRADE_MIN_RELEASE: "1.32"
@@ -430,7 +438,6 @@ jobs:
           TEST_GH_REF: ${{ needs.prepare.outputs.revision || github.ref_name }}
           TEST_GH_BASE_REF: ${{ github.base_ref }}
           TEST_UBUNTU_PRO_TOKEN: ${{ secrets.UBUNTU_PRO_TOKEN }}
-          TEST_LAUNCHPAD_K8S_CI_BOT_PASSWORD: ${{ secrets.LAUNCHPAD_K8S_CI_BOT_PASSWORD }}
           EXTRA_TEST_ENV: ${{ inputs.extra-test-env }}
           PARALLEL_TEST: ${{ inputs.parallel && matrix.test || '' }}
           INPUT_TEST_TAGS: ${{ inputs.test-tags }}
@@ -453,44 +460,44 @@ jobs:
           # tee so the same block lands in the job log and the run summary.
           python3 ci-tooling/ci/k8s-ci.py e2e print-failure-context | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Prepare inspection reports
-        if: failure() || cancelled()
+        if: ${{ !inputs.skip-artifacts && (failure() || cancelled()) }}
         run: |
           mkdir -p inspection-report-archives
           tar -czvf "inspection-report-archives/${test_name}.tar.gz" -C "$GITHUB_WORKSPACE" "inspection-reports/${test_name}" || true
       - name: Upload inspection report artifact
-        if: failure() || cancelled()
+        if: ${{ !inputs.skip-artifacts && (failure() || cancelled()) }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: inspection-reports-${{ env.test_name }}
           path: ${{ github.workspace }}/inspection-report-archives/${{ env.test_name }}.tar.gz
       - name: Upload CNCF conformance report artifact
-        if: always() && contains(inputs.test-tags, 'conformance_tests')
+        if: ${{ always() && !inputs.skip-artifacts && contains(inputs.test-tags, 'conformance_tests') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sonobuoy-e2e-${{ env.test_name }}
           path: tests/integration/sonobuoy_e2e.tar.gz
       - name: Generate HTML test report
-        if: ${{ (failure() || cancelled()) && contains(inputs.extra-test-args, '--subunit-path') }}
+        if: ${{ !inputs.skip-artifacts && (failure() || cancelled()) && contains(inputs.extra-test-args, '--subunit-path') }}
         run: |
           cd tests/integration
           if [ -f subunit.out ]; then
             subunit2html subunit.out subunit.html
           fi
       - name: Upload html test report
-        if: ${{ (failure() || cancelled()) && contains(inputs.extra-test-args, '--subunit-path') }}
+        if: ${{ !inputs.skip-artifacts && (failure() || cancelled()) && contains(inputs.extra-test-args, '--subunit-path') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: subunit-${{ env.test_name }}.html
           path: tests/integration/subunit.html
       - name: Upload test metadata
-        if: ${{ inputs.upload-results && always() }}
+        if: ${{ always() && !inputs.skip-artifacts && inputs.upload-results }}
         env:
           JOB_STATUS: ${{ job.status }}
         run: python3 ci-tooling/ci/k8s-ci.py e2e write-result-json --output results/result.json
         shell: bash
       - name: Upload result artifact
         id: upload-result
-        if: ${{ inputs.upload-results && always() }}
+        if: ${{ always() && !inputs.skip-artifacts && inputs.upload-results }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -498,7 +505,7 @@ jobs:
           path: results/result.json
           if-no-files-found: warn
       - name: Retry upload result artifact
-        if: ${{ inputs.upload-results && always() && steps.upload-result.outcome == 'failure' }}
+        if: ${{ always() && !inputs.skip-artifacts && inputs.upload-results && steps.upload-result.outcome == 'failure' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: result-${{ env.test_name }}

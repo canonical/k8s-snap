@@ -254,3 +254,70 @@ def test_multipass_harness_cloud_init_recovers_after_transient_socket_errors():
 
     assert instance.id in harness.instances
     assert next(responses, None) is None
+
+
+def test_multipass_harness_reboots_after_cloud_init_when_enabled():
+    harness = MultipassHarness()
+    harness.cloud_init = "custom_cloud_init.yaml"
+    harness.reboot_after_cloud_init = True
+
+    events = []
+
+    def fake_restart(instance_id):
+        assert instance_id in harness.instances
+        events.append(("restart", instance_id))
+
+    def fake_util_run(cmd, **kwargs):
+        events.append(("cloud-init", cmd))
+        return subprocess.CompletedProcess(
+            cmd, returncode=0, stdout='{"status": "done"}\n', stderr=""
+        )
+
+    def fake_multipass_run(cmd, **kwargs):
+        events.append(("multipass", cmd))
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
+
+    harness.restart_instance = MagicMock(side_effect=fake_restart)
+
+    with (
+        patch(
+            "test_util.harness.multipass.Path.read_text",
+            return_value="runcmd: []\n",
+        ),
+        patch("test_util.harness.multipass.run", side_effect=fake_multipass_run),
+        patch("test_util.util.run", side_effect=fake_util_run),
+        patch("tenacity.nap.time.sleep"),
+    ):
+        instance = harness.new_instance()
+
+    harness.restart_instance.assert_called_once_with(instance.id)
+    assert [e[0] for e in events] == ["multipass", "cloud-init", "restart", "multipass"]
+    assert "snap wait system seed.loaded" in events[3][1][-1]
+
+
+@pytest.mark.parametrize(
+    "cloud_init,reboot_enabled",
+    [
+        ("custom_cloud_init.yaml", False),
+        ("", True),
+    ],
+)
+def test_multipass_harness_skips_post_cloud_init_reboot_unless_configured(
+    cloud_init, reboot_enabled
+):
+    harness = MultipassHarness()
+    harness.cloud_init = cloud_init
+    harness.reboot_after_cloud_init = reboot_enabled
+    harness.restart_instance = MagicMock()
+
+    with (
+        patch(
+            "test_util.harness.multipass.Path.read_text",
+            return_value="runcmd: []\n",
+        ),
+        patch("test_util.harness.multipass.run"),
+        patch("test_util.harness.multipass.stubbornly"),
+    ):
+        harness.new_instance()
+
+    harness.restart_instance.assert_not_called()

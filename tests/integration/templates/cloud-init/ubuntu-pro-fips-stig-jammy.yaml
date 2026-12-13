@@ -4,12 +4,8 @@ packages:
   - ubuntu-advantage-tools
 snap:
   commands:
-    00: 'snap install core22 --channel=fips-updates/stable'
+    00: 'snap install core22 --channel=fips-updates/stable || snap refresh core22 --channel=fips-updates/stable'
 runcmd:
-  # enable fips mode and attach to the ubuntu pro service.
-  # we use a staging token here to avoid load on the production contracts service.
-  - echo "Update the contract URL to the staging environment"
-  - 'echo "contract_url: https://contracts.staging.canonical.com" > /etc/ubuntu-advantage/uaclient.conf'
   - echo "Attaching to Ubuntu Pro with token"
   - sudo pro attach $TEST_UBUNTU_PRO_TOKEN --no-auto-enable
   - echo "Enabling FIPS updates"
@@ -49,7 +45,6 @@ runcmd:
   - sudo ufw allow in ssh
   - sudo ufw allow in 22
   - sudo ufw enable
-  - sudo reboot
 
 write_files:
   # This file is used to customize the USG tailoring for the DISA-STIG benchmark.

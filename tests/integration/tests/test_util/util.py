@@ -270,24 +270,36 @@ def _as_int(value: Optional[str]) -> Optional[int]:
         return None
 
 
+def _parse_preloaded_snap(spec: str) -> Tuple[str, Optional[str]]:
+    """Parse a preloaded snap spec of the form ``name`` or ``name=channel``."""
+    if "=" in spec:
+        name, channel = spec.split("=", 1)
+        if not name or not channel:
+            raise ValueError(f"Invalid preloaded snap spec: {spec!r}")
+        return name, channel
+
+    if not spec:
+        raise ValueError(f"Invalid preloaded snap spec: {spec!r}")
+
+    if config.REQUIRE_FIPS and spec == "core22":
+        return spec, "fips-updates/stable"
+    return spec, None
+
+
 def download_preloaded_snaps():
     if not config.PRELOAD_SNAPS:
         LOG.info("Snap preloading disabled, skipping...")
         return
 
     LOG.info(f"Downloading snaps for preloading: {config.PRELOADED_SNAPS}")
-    for snap in config.PRELOADED_SNAPS:
+    for spec in config.PRELOADED_SNAPS:
+        name, channel = _parse_preloaded_snap(spec)
+        cmd = ["snap", "download", name]
+        if channel:
+            cmd.extend(["--channel", channel])
+        cmd.extend([f"--basename={name}", "--target-directory=/tmp"])
         # Retry with backoff to survive transient network/Snap Store errors.
-        stubbornly(retries=5, delay_s=5).exec(
-            [
-                "snap",
-                "download",
-                snap,
-                f"--basename={snap}",
-                "--target-directory=/tmp",
-            ],
-            timeout=60 * 5,
-        )
+        stubbornly(retries=5, delay_s=5).exec(cmd, timeout=60 * 5)
 
 
 def preload_snaps(instance: harness.Instance):
@@ -296,11 +308,12 @@ def preload_snaps(instance: harness.Instance):
         return
 
     preload_dir, remote_dir = Path("/tmp"), Path("/tmp")
-    for preloaded_snap in config.PRELOADED_SNAPS:
-        ack = preload_dir / f"{preloaded_snap}.assert"
-        snap = preload_dir / f"{preloaded_snap}.snap"
+    for spec in config.PRELOADED_SNAPS:
+        name, _ = _parse_preloaded_snap(spec)
+        ack = preload_dir / f"{name}.assert"
+        snap = preload_dir / f"{name}.snap"
 
-        LOG.info("Acknowledge snap file %s.", preloaded_snap)
+        LOG.info("Acknowledge snap file %s.", name)
         remote = remote_dir / ack.name
         instance.send_file(source=ack.as_posix(), destination=remote.as_posix())
 
@@ -309,7 +322,7 @@ def preload_snaps(instance: harness.Instance):
             ["snap", "ack", remote.as_posix()], timeout=60 * 5
         )
 
-        LOG.info("Install snap file %s.", preloaded_snap)
+        LOG.info("Install snap file %s.", name)
         remote = remote_dir / snap.name
         instance.send_file(source=snap.as_posix(), destination=remote.as_posix())
         stubbornly(retries=5, delay_s=10).on(instance).exec(
@@ -2248,6 +2261,51 @@ def is_fips_enabled(instance: harness.Instance):
         return result.stdout.strip() == "1"
     except subprocess.CalledProcessError:
         return False
+
+
+def verify_fips_enabled(instance: harness.Instance) -> None:
+    """Assert the instance runs a FIPS kernel and a FIPS-certified core22 snap."""
+    assert is_fips_enabled(
+        instance
+    ), f"Instance {instance.id} is not running with kernel FIPS enabled"
+
+    result = instance.exec(
+        ["snap", "list", "core22"], capture_output=True, text=True, check=False
+    )
+    output = (result.stdout or "").strip()
+    core22_version = None
+    if result.returncode == 0:
+        for line in output.splitlines()[1:]:
+            cols = line.split()
+            if len(cols) >= 2 and cols[0] == "core22":
+                core22_version = cols[1]
+                break
+
+    assert core22_version and "+fips" in core22_version, (
+        f"Instance {instance.id} does not have a FIPS core22 snap installed "
+        f"(rc={result.returncode}, stdout={output!r}, stderr={(result.stderr or '').strip()!r})"
+    )
+
+
+def configure_lxd_fips_openssl(instance: harness.Instance) -> None:
+    """Copy FIPS OpenSSL libraries from core22 into an LXD container's system libdir."""
+    # Host-namespace helpers (e.g. cilium's nsenter mount-cgroup) resolve container libcrypto.so.3.
+    script = (
+        "found=0; "
+        "for fips in /snap/core22/current/usr/lib/*/ossl-modules-3/fips.so; do "
+        '  [ -f "$fips" ] || continue; '
+        "  found=1; "
+        '  arch=$(basename "$(dirname "$(dirname "$fips")")"); '
+        '  src="/snap/core22/current/usr/lib/${arch}"; '
+        '  dst="/usr/lib/${arch}"; '
+        '  mkdir -p "${dst}/ossl-modules-3"; '
+        '  cp -f "${src}/libcrypto.so.3" "${dst}/libcrypto.so.3"; '
+        '  cp -f "${src}/libssl.so.3" "${dst}/libssl.so.3"; '
+        '  cp -f "$fips" "${dst}/ossl-modules-3/fips.so"; '
+        "done; "
+        'test "$found" -eq 1'
+    )
+    instance.exec(["sh", "-ec", script])
 
 
 def status_output_matches(
