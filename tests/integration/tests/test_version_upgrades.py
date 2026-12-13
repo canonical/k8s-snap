@@ -18,9 +18,6 @@ LOG = logging.getLogger(__name__)
 @pytest.mark.skipif(
     not config.VERSION_UPGRADE_CHANNELS, reason="No upgrade channels configured"
 )
-@pytest.mark.skipif(
-    config.SUBSTRATE == "multipass", reason="runner size too small on multipass"
-)
 @pytest.mark.tags(tags.NIGHTLY)
 def test_version_upgrades(
     instances: List[harness.Instance],
@@ -149,9 +146,6 @@ def test_version_upgrades(
 @pytest.mark.no_setup()
 @pytest.mark.skipif(
     not config.VERSION_DOWNGRADE_CHANNELS, reason="No downgrade channels configured"
-)
-@pytest.mark.skipif(
-    config.SUBSTRATE == "multipass", reason="runner size too small on multipass"
 )
 @pytest.mark.tags(tags.NIGHTLY)
 def test_version_downgrades_with_rollback(
@@ -297,9 +291,6 @@ def test_version_downgrades_with_rollback(
 @pytest.mark.node_count(4)
 @pytest.mark.no_setup()
 @pytest.mark.tags(tags.NIGHTLY)
-@pytest.mark.skipif(
-    config.SUBSTRATE == "multipass", reason="runner size too small on multipass"
-)
 @pytest.mark.skipif(
     # TODO(Adam): use TEST_VERSION_UPGRADE_CHANNELS if not set
     not config.SNAP,
