@@ -125,4 +125,4 @@ the control plane nodes.
 
 <!-- LINKS -->
 [provisioning how-to guide]: /capi/howto/provision.md
-[upstream docs around pivoting]: https://cluster-api.sigs.k8s.io/clusterctl/commands/move#pivot
+[upstream docs around pivoting]: https://cluster-api.sigs.k8s.io/reference/clusterctl/commands/move#pivot
