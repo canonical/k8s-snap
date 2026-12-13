@@ -1,0 +1,52 @@
+name: Upload artifact
+description: Upload build or test artifacts with per-attempt timeouts, retries, and fresh names on retry.
+
+inputs:
+  name:
+    description: Artifact name.
+    required: true
+  path:
+    description: File, directory, or newline-separated paths/globs to upload.
+    required: true
+  if-no-files-found:
+    description: Behavior when no files match path (warn, error, or ignore).
+    required: false
+    default: 'warn'
+  retention-days:
+    description: Optional positive integer retention period in days.
+    required: false
+    default: ''
+  compression-level:
+    description: ZIP compression level from 0 (store) to 9 (max deflate).
+    required: false
+    default: '6'
+  include-hidden-files:
+    description: Whether to include hidden files and directories (true or false).
+    required: false
+    default: 'false'
+  max-attempts:
+    description: Maximum number of upload attempts.
+    required: false
+    default: '3'
+  attempt-timeout-seconds:
+    description: Timeout in seconds for each upload attempt.
+    required: false
+    default: '120'
+  retry-wait-seconds:
+    description: Base seconds to wait before retrying a failed attempt.
+    required: false
+    default: '10'
+  fresh-name-on-retry:
+    description: Rotate or append a trailing UUID on retry to avoid 409 conflicts.
+    required: false
+    default: 'true'
+
+outputs:
+  artifact-id:
+    description: Finalized artifact database ID.
+  artifact-digest:
+    description: SHA-256 digest of the uploaded ZIP archive (sha256:<hex>).
+
+runs:
+  using: 'node24'
+  main: 'index.mjs'

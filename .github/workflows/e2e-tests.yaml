@@ -460,16 +460,22 @@ jobs:
           tar -czvf "inspection-report-archives/${test_name}.tar.gz" -C "$GITHUB_WORKSPACE" "inspection-reports/${test_name}" || true
       - name: Upload inspection report artifact
         if: failure() || cancelled()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        timeout-minutes: 4
+        uses: $/.github/actions/upload-artifact
         with:
           name: inspection-reports-${{ env.test_name }}
           path: ${{ github.workspace }}/inspection-report-archives/${{ env.test_name }}.tar.gz
+          compression-level: 0
+          max-attempts: 2
+          attempt-timeout-seconds: 90
       - name: Upload CNCF conformance report artifact
         if: always() && contains(inputs.test-tags, 'conformance_tests')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        timeout-minutes: 5
+        uses: $/.github/actions/upload-artifact
         with:
           name: sonobuoy-e2e-${{ env.test_name }}
           path: tests/integration/sonobuoy_e2e.tar.gz
+          compression-level: 0
       - name: Generate HTML test report
         if: ${{ (failure() || cancelled()) && contains(inputs.extra-test-args, '--subunit-path') }}
         run: |
@@ -479,7 +485,8 @@ jobs:
           fi
       - name: Upload html test report
         if: ${{ (failure() || cancelled()) && contains(inputs.extra-test-args, '--subunit-path') }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        timeout-minutes: 4
+        uses: $/.github/actions/upload-artifact
         with:
           name: subunit-${{ env.test_name }}.html
           path: tests/integration/subunit.html
@@ -490,19 +497,13 @@ jobs:
         run: python3 ci-tooling/ci/k8s-ci.py e2e write-result-json --output results/result.json
         shell: bash
       - name: Upload result artifact
-        id: upload-result
         if: ${{ inputs.upload-results && always() }}
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        timeout-minutes: 4
+        uses: $/.github/actions/upload-artifact
         with:
           name: result-${{ env.test_name }}
           path: results/result.json
           if-no-files-found: warn
-      - name: Retry upload result artifact
-        if: ${{ inputs.upload-results && always() && steps.upload-result.outcome == 'failure' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: result-${{ env.test_name }}
-          path: results/result.json
-          if-no-files-found: warn
-          overwrite: true
+          max-attempts: 3
+          attempt-timeout-seconds: 60
+          retry-wait-seconds: 10

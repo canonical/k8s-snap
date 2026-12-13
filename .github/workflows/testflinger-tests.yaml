@@ -79,6 +79,7 @@ jobs:
       - name: Download Testflinger artifacts
         if: ${{ always() && steps.testflinger.outputs.id != '' }}
         continue-on-error: true
+        timeout-minutes: 10
         env:
           TESTFLINGER_CLIENT_ID: ${{ secrets.TESTFLINGER_USERNAME }}
           TESTFLINGER_SECRET_KEY: ${{ secrets.TESTFLINGER_PASSWORD }}
@@ -90,8 +91,10 @@ jobs:
           rm testflinger-artifacts/artifacts.tgz
       - name: Upload Testflinger artifacts
         if: ${{ always() && steps.testflinger.outputs.id != '' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        timeout-minutes: 5
+        uses: $/.github/actions/upload-artifact
         with:
           name: testflinger-gpu-${{ inputs.arch }}
           path: testflinger-artifacts
           if-no-files-found: warn
+          fresh-name-on-retry: false
