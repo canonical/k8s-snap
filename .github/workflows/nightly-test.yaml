@@ -15,23 +15,31 @@ permissions:
   actions: read
 
 jobs:
+  select-channels:
+    name: Select nightly channels
+    runs-on: ubuntu-latest
+    outputs:
+      channels: ${{ steps.channels.outputs.channels }}
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Detect published edge channels
+        id: channels
+        run: |
+          channels=$(python3 ci/k8s-ci.py store list-channels --arch amd64 --arch arm64 --flavor classic --risk edge --require-git-branch --include latest/edge)
+          echo "Selected nightly channels: $channels"
+          echo "channels=$channels" >> "$GITHUB_OUTPUT"
+
   test-integration:
     name: Integration
+    needs: [select-channels]
     strategy:
       matrix:
         os: ["ubuntu:22.04", "ubuntu:24.04", "ubuntu:26.04"]
         arch: ["amd64", "arm64"]
-        # TODO(ben): Automatically fetch all supported releases.
-        channel:
-          [
-            "latest/edge",
-            "1.37-classic/edge",
-            "1.36-classic/edge",
-            "1.35-classic/edge",
-            "1.34-classic/edge",
-            "1.33-classic/edge",
-            "1.32-classic/edge",
-          ]
+        channel: ${{ fromJson(needs.select-channels.outputs.channels) }}
       fail-fast: false
     uses: $/.github/workflows/e2e-tests.yaml
     with:
@@ -40,7 +48,6 @@ jobs:
       channel: ${{ matrix.channel }}
       test-tags: "up_to_nightly"
       parallel: true
-      # 3 os * 2 arch * 7 channel = 42 cells, capped by max-parallel below.
       max-parallel: 10
       upload-results: true
 

@@ -5,8 +5,10 @@
 
 import argparse
 import json
+import os
 import random
 import re
+import subprocess
 import sys
 import time
 from datetime import timezone
@@ -123,30 +125,87 @@ def channel_available(info: dict, channel: str, arch: Optional[str] = None) -> b
     )
 
 
+_RELEASE_BRANCH_RE = re.compile(r"^release-(\d+)\.(\d+)$")
+_CHANNEL_VERSION_RE = re.compile(r"^(\d+)\.(\d+)(?:-[^/]+)?/")
+
+
+def list_git_release_branches(remote: str = "origin") -> set[str]:
+    """Return remote release-X.Y branch names via git ls-remote."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    proc = subprocess.run(
+        ["git", "ls-remote", "--heads", remote, "refs/heads/release-*"],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+        env=env,
+    )
+    branches: set[str] = set()
+    for line in proc.stdout.splitlines():
+        parts = line.split("\t", 1)
+        if len(parts) != 2:
+            continue
+        name = parts[1].removeprefix("refs/heads/")
+        if _RELEASE_BRANCH_RE.match(name):
+            branches.add(name)
+    return branches
+
+
+def channel_to_branch(channel: str) -> str:
+    """Map a snap channel name to its corresponding git branch."""
+    if channel.startswith("latest/") or "/" not in channel:
+        return "main"
+    m = _CHANNEL_VERSION_RE.match(channel)
+    if m:
+        return f"release-{m.group(1)}.{m.group(2)}"
+    raise ValueError(f"cannot map channel {channel!r} to a git branch")
+
+
 def list_release_channels(
     info: dict,
     *,
     arch: str = "amd64",
+    arches: Optional[list[str]] = None,
     flavor: str = "classic",
     risk: str = "stable",
+    allowed_branches: Optional[set[str]] = None,
 ) -> list[str]:
-    """Return sorted release channels matching arch, flavor, and risk."""
+    """Return sorted release channels published for all target arches."""
+    target_arches = set(arches or [arch])
     if flavor and flavor != "strict":
         track_re = re.compile(rf"^(\d+)\.(\d+)-{re.escape(flavor)}$")
     else:
         track_re = re.compile(r"^(\d+)\.(\d+)$")
 
-    matched: dict[tuple[int, int], str] = {}
+    seen_arches: dict[tuple[int, int], set[str]] = {}
+    channel_names: dict[tuple[int, int], str] = {}
     for entry in info.get("channel-map", []):
         ch = entry.get("channel", {})
-        if ch.get("architecture") != arch or ch.get("risk") != risk or ch.get("branch"):
+        entry_arch = ch.get("architecture")
+        if (
+            entry_arch not in target_arches
+            or ch.get("risk") != risk
+            or ch.get("branch")
+        ):
             continue
         track = ch.get("track") or ""
         m = track_re.match(track)
-        if m:
-            matched[(int(m.group(1)), int(m.group(2)))] = f"{track}/{risk}"
+        if not m:
+            continue
+        key = (int(m.group(1)), int(m.group(2)))
+        if (
+            allowed_branches is not None
+            and f"release-{key[0]}.{key[1]}" not in allowed_branches
+        ):
+            continue
+        seen_arches.setdefault(key, set()).add(entry_arch)
+        channel_names[key] = f"{track}/{risk}"
 
-    return [matched[key] for key in sorted(matched)]
+    return [
+        channel_names[key]
+        for key in sorted(channel_names)
+        if seen_arches[key] == target_arches
+    ]
 
 
 def add_store_cmds(parser: argparse.ArgumentParser) -> None:
@@ -160,7 +219,7 @@ def add_store_cmds(parser: argparse.ArgumentParser) -> None:
 
     p = store_sub.add_parser(
         "list-channels",
-        help="Print published release channels as a JSON array.",
+        help="Print published release channels or branches as a JSON array.",
     )
     p.add_argument(
         "--kind",
@@ -175,8 +234,9 @@ def add_store_cmds(parser: argparse.ArgumentParser) -> None:
     )
     p.add_argument(
         "--arch",
-        default="amd64",
-        help="Architecture to filter by (default: amd64)",
+        action="append",
+        default=None,
+        help="Architecture to require (repeatable; default: amd64)",
     )
     p.add_argument(
         "--flavor",
@@ -194,34 +254,72 @@ def add_store_cmds(parser: argparse.ArgumentParser) -> None:
         default=[],
         help="Additional published channel to prepend (repeatable, e.g. latest/edge)",
     )
+    p.add_argument(
+        "--require-git-branch",
+        action="store_true",
+        help="Only keep releases that have a matching release-X.Y branch on the git remote",
+    )
+    p.add_argument(
+        "--git-remote",
+        default="origin",
+        help="Git remote queried by --require-git-branch (default: origin)",
+    )
+    p.add_argument(
+        "--format",
+        choices=["channels", "branches", "branch-channel"],
+        default="channels",
+        help="Output JSON shape (default: channels)",
+    )
     p.set_defaults(func=cmd_list_channels)
 
 
 def cmd_list_channels(args: argparse.Namespace) -> int:
     """Query the store and print matching release channels as a JSON array."""
+    arches = (
+        args.arch
+        if isinstance(args.arch, list)
+        else ([args.arch] if args.arch else ["amd64"])
+    )
+    arch_label = ",".join(arches)
     try:
         info = query_info(args.kind, args.name)
     except (OSError, HTTPException, ValueError) as exc:
         print(f"failed to query {args.kind} '{args.name}': {exc}", file=sys.stderr)
         return 1
 
+    allowed_branches = None
+    if getattr(args, "require_git_branch", False):
+        remote = getattr(args, "git_remote", "origin")
+        try:
+            allowed_branches = list_git_release_branches(remote)
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(
+                f"failed to list release branches from '{remote}': {exc}",
+                file=sys.stderr,
+            )
+            return 1
+
     release_channels = list_release_channels(
-        info, arch=args.arch, flavor=args.flavor, risk=args.risk
+        info,
+        arches=arches,
+        flavor=args.flavor,
+        risk=args.risk,
+        allowed_branches=allowed_branches,
     )
     if not release_channels:
         print(
             f"no matching {args.flavor}/{args.risk} channels found for "
-            f"{args.kind} '{args.name}' ({args.arch})",
+            f"{args.kind} '{args.name}' ({arch_label})",
             file=sys.stderr,
         )
         return 1
 
     channels: list[str] = []
     for extra in args.include or []:
-        if not channel_available(info, extra, arch=args.arch):
+        if not all(channel_available(info, extra, arch=a) for a in arches):
             print(
                 f"requested channel '{extra}' not available for "
-                f"{args.kind} '{args.name}' ({args.arch})",
+                f"{args.kind} '{args.name}' ({arch_label})",
                 file=sys.stderr,
             )
             return 1
@@ -232,5 +330,18 @@ def cmd_list_channels(args: argparse.Namespace) -> int:
         if ch not in channels:
             channels.append(ch)
 
-    print(json.dumps(channels))
+    output_format = getattr(args, "format", "channels")
+    if output_format == "channels":
+        payload: object = channels
+    elif output_format == "branches":
+        branches: list[str] = []
+        for ch in channels:
+            branch = channel_to_branch(ch)
+            if branch not in branches:
+                branches.append(branch)
+        payload = branches
+    else:
+        payload = [{"branch": channel_to_branch(ch), "channel": ch} for ch in channels]
+
+    print(json.dumps(payload))
     return 0
