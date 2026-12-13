@@ -11,6 +11,7 @@ from cmds.e2e import add_e2e_cmds
 from cmds.mattermost import add_mattermost_cmds
 from cmds.nightly import add_nightly_cmds
 from cmds.security import add_security_cmds
+from cmds.store import add_store_cmds
 
 
 def main(argv: list[str]) -> int:
@@ -25,6 +26,7 @@ def main(argv: list[str]) -> int:
     add_mattermost_cmds(subparsers)
     add_nightly_cmds(subparsers)
     add_security_cmds(subparsers)
+    add_store_cmds(subparsers)
 
     args = parser.parse_args(argv)
 

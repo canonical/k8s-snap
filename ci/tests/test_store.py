@@ -6,7 +6,7 @@ import io
 import json
 import sys
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from email.message import Message
 from email.utils import formatdate
 from pathlib import Path
@@ -17,16 +17,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from cmds import charm, store  # noqa: E402
 
 
-def _channel_entry(name: str, track: str, risk: str, arch: str = "amd64") -> dict:
-    return {
-        "channel": {
-            "architecture": arch,
-            "name": name,
-            "released-at": "2026-01-15T10:00:00Z",
-            "risk": risk,
-            "track": track,
-        }
+def _channel_entry(
+    name: str,
+    track: str,
+    risk: str,
+    arch: str = "amd64",
+    branch: str | None = None,
+) -> dict:
+    ch = {
+        "architecture": arch,
+        "name": name,
+        "released-at": "2026-01-15T10:00:00Z",
+        "risk": risk,
+        "track": track,
     }
+    if branch is not None:
+        ch["branch"] = branch
+    return {"channel": ch}
 
 
 def _json_response(payload: dict) -> MagicMock:
@@ -136,6 +143,118 @@ class StoreQueryTests(unittest.TestCase):
         ), redirect_stdout(buf):
             rc = charm.cmd_channel_available(args)
 
+        self.assertEqual(rc, 1)
+
+    def test_list_release_channels_filters_and_sorts_semver(self):
+        info = {
+            "channel-map": [
+                _channel_entry("1.36-classic/stable", "1.36-classic", "stable"),
+                _channel_entry("1.9-classic/stable", "1.9-classic", "stable"),
+                _channel_entry("1.32-classic/stable", "1.32-classic", "stable"),
+                _channel_entry("1.37-classic/candidate", "1.37-classic", "candidate"),
+                _channel_entry(
+                    "1.35-classic/stable", "1.35-classic", "stable", arch="arm64"
+                ),
+                _channel_entry("1.36/stable", "1.36", "stable"),
+                _channel_entry(
+                    "1.36-classic/stable/hotfix",
+                    "1.36-classic",
+                    "stable",
+                    branch="hotfix",
+                ),
+                _channel_entry("edge", "latest", "edge"),
+            ]
+        }
+
+        self.assertEqual(
+            store.list_release_channels(
+                info, arch="amd64", flavor="classic", risk="stable"
+            ),
+            ["1.9-classic/stable", "1.32-classic/stable", "1.36-classic/stable"],
+        )
+        self.assertEqual(
+            store.list_release_channels(
+                info, arch="amd64", flavor="strict", risk="stable"
+            ),
+            ["1.36/stable"],
+        )
+        self.assertTrue(store.channel_available(info, "latest/edge", arch="amd64"))
+        self.assertFalse(store.channel_available(info, "latest/edge", arch="arm64"))
+
+    def test_cmd_list_channels_prepends_included_channel(self):
+        info = {
+            "channel-map": [
+                _channel_entry("1.36-classic/stable", "1.36-classic", "stable"),
+                _channel_entry("1.35-classic/stable", "1.35-classic", "stable"),
+                _channel_entry("1.37-classic/candidate", "1.37-classic", "candidate"),
+                _channel_entry("edge", "latest", "edge"),
+            ]
+        }
+        args = argparse.Namespace(
+            kind="snap",
+            name="k8s",
+            arch="amd64",
+            flavor="classic",
+            risk="stable",
+            include=["latest/edge"],
+        )
+        out = io.StringIO()
+        with patch.object(store, "query_info", return_value=info), redirect_stdout(out):
+            rc = store.cmd_list_channels(args)
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            json.loads(out.getvalue()),
+            ["latest/edge", "1.35-classic/stable", "1.36-classic/stable"],
+        )
+
+    def test_cmd_list_channels_fails_when_no_release_channels_or_missing_include(self):
+        empty_args = argparse.Namespace(
+            kind="snap",
+            name="k8s",
+            arch="amd64",
+            flavor="classic",
+            risk="stable",
+            include=["latest/edge"],
+        )
+        err = io.StringIO()
+        with patch.object(
+            store,
+            "query_info",
+            return_value={"channel-map": [_channel_entry("edge", "latest", "edge")]},
+        ), redirect_stderr(err):
+            rc = store.cmd_list_channels(empty_args)
+        self.assertEqual(rc, 1)
+        self.assertIn("no matching classic/stable channels found", err.getvalue())
+
+        missing_include_err = io.StringIO()
+        with patch.object(
+            store,
+            "query_info",
+            return_value={
+                "channel-map": [
+                    _channel_entry("1.36-classic/stable", "1.36-classic", "stable")
+                ]
+            },
+        ), redirect_stderr(missing_include_err):
+            rc = store.cmd_list_channels(empty_args)
+        self.assertEqual(rc, 1)
+        self.assertIn("latest/edge", missing_include_err.getvalue())
+
+    def test_cmd_list_channels_fails_on_store_error(self):
+        args = argparse.Namespace(
+            kind="snap",
+            name="k8s",
+            arch="amd64",
+            flavor="classic",
+            risk="stable",
+            include=[],
+        )
+        err = io.StringIO()
+        with patch.object(
+            store, "query_info", side_effect=URLError("timeout")
+        ), redirect_stderr(err):
+            rc = store.cmd_list_channels(args)
         self.assertEqual(rc, 1)
 
 
