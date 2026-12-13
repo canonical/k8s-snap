@@ -4,6 +4,7 @@
 import argparse
 import io
 import json
+import subprocess
 import sys
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -256,6 +257,133 @@ class StoreQueryTests(unittest.TestCase):
         ), redirect_stderr(err):
             rc = store.cmd_list_channels(args)
         self.assertEqual(rc, 1)
+
+    def test_list_release_channels_intersects_arches_and_git_branches(self):
+        info = {
+            "channel-map": [
+                _channel_entry(
+                    "1.35-classic/edge", "1.35-classic", "edge", arch="amd64"
+                ),
+                _channel_entry(
+                    "1.35-classic/edge", "1.35-classic", "edge", arch="arm64"
+                ),
+                _channel_entry(
+                    "1.36-classic/edge", "1.36-classic", "edge", arch="amd64"
+                ),
+                _channel_entry(
+                    "1.37-classic/edge", "1.37-classic", "edge", arch="amd64"
+                ),
+                _channel_entry(
+                    "1.37-classic/edge", "1.37-classic", "edge", arch="arm64"
+                ),
+                _channel_entry(
+                    "1.39-classic/edge", "1.39-classic", "edge", arch="amd64"
+                ),
+                _channel_entry(
+                    "1.39-classic/edge", "1.39-classic", "edge", arch="arm64"
+                ),
+            ]
+        }
+
+        self.assertEqual(
+            store.list_release_channels(
+                info,
+                arches=["amd64", "arm64"],
+                flavor="classic",
+                risk="edge",
+                allowed_branches={"release-1.35", "release-1.36", "release-1.37"},
+            ),
+            ["1.35-classic/edge", "1.37-classic/edge"],
+        )
+
+    def test_list_git_release_branches_filters_exact_release_refs(self):
+        stdout = (
+            "aaa\trefs/heads/release-1.34\n"
+            "bbb\trefs/heads/release-1.34-ci\n"
+            "ccc\trefs/heads/release-1.37\n"
+        )
+        fake_proc = subprocess.CompletedProcess([], 0, stdout=stdout, stderr="")
+        with patch.object(store.subprocess, "run", return_value=fake_proc):
+            branches = store.list_git_release_branches("origin")
+
+        self.assertEqual(branches, {"release-1.34", "release-1.37"})
+
+    def test_cmd_list_channels_supports_branches_and_branch_channel_formats(self):
+        info = {
+            "channel-map": [
+                _channel_entry("1.36-classic/edge", "1.36-classic", "edge"),
+                _channel_entry("1.37-classic/edge", "1.37-classic", "edge"),
+                _channel_entry("1.39-classic/edge", "1.39-classic", "edge"),
+                _channel_entry("edge", "latest", "edge"),
+            ]
+        }
+        base_kwargs = dict(
+            kind="snap",
+            name="k8s",
+            arch=["amd64"],
+            flavor="classic",
+            risk="edge",
+            include=["latest/edge"],
+            require_git_branch=True,
+            git_remote="origin",
+        )
+        with patch.object(store, "query_info", return_value=info), patch.object(
+            store,
+            "list_git_release_branches",
+            return_value={"release-1.36", "release-1.37"},
+        ):
+            branches_out = io.StringIO()
+            with redirect_stdout(branches_out):
+                rc = store.cmd_list_channels(
+                    argparse.Namespace(format="branches", **base_kwargs)
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(
+                json.loads(branches_out.getvalue()),
+                ["main", "release-1.36", "release-1.37"],
+            )
+
+            pairs_out = io.StringIO()
+            with redirect_stdout(pairs_out):
+                rc = store.cmd_list_channels(
+                    argparse.Namespace(format="branch-channel", **base_kwargs)
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(
+                json.loads(pairs_out.getvalue()),
+                [
+                    {"branch": "main", "channel": "latest/edge"},
+                    {"branch": "release-1.36", "channel": "1.36-classic/edge"},
+                    {"branch": "release-1.37", "channel": "1.37-classic/edge"},
+                ],
+            )
+
+    def test_cmd_list_channels_fails_when_zero_git_release_branches_found(self):
+        info = {
+            "channel-map": [
+                _channel_entry("1.36-classic/edge", "1.36-classic", "edge"),
+                _channel_entry("edge", "latest", "edge"),
+            ]
+        }
+        args = argparse.Namespace(
+            kind="snap",
+            name="k8s",
+            arch=["amd64"],
+            flavor="classic",
+            risk="edge",
+            include=["latest/edge"],
+            require_git_branch=True,
+            git_remote="origin",
+            format="branches",
+        )
+        err = io.StringIO()
+        with patch.object(store, "query_info", return_value=info), patch.object(
+            store, "list_git_release_branches", return_value=set()
+        ), redirect_stderr(err):
+            rc = store.cmd_list_channels(args)
+
+        self.assertEqual(rc, 1)
+        self.assertIn("no release-X.Y branches found", err.getvalue())
 
 
 if __name__ == "__main__":
