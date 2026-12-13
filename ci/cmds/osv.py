@@ -892,8 +892,8 @@ def add_osv_cmd(subparsers: Any) -> None:
     p.add_argument(
         "--fail-on",
         choices=FAIL_ON_CHOICES,
-        default="none",
-        help="Exit with status 1 when vulnerabilities at or above this severity are found.",
+        default="high",
+        help="Exit with status 1 when vulnerabilities at or above this severity are found (default: high).",
     )
     p.add_argument(
         "--ignore-unfixed",

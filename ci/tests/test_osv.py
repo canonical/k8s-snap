@@ -38,6 +38,9 @@ class CheckComponentOsvTests(unittest.TestCase):
         self.assertTrue(args.ignore_unfixed)
         self.assertTrue(args.github_annotations)
 
+        default_args = parser.parse_args(["security", "check-osv"])
+        self.assertEqual(default_args.fail_on, "high")
+
     def test_parse_semver_and_ordering(self):
         v1 = self.mod.parse_semver("v1.37.4")
         v2 = self.mod.parse_semver("1.37.4-rc.1")

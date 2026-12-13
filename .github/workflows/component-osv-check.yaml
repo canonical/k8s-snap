@@ -15,7 +15,7 @@ on:
         description: Fail job if vulnerabilities at or above this severity are found
         required: false
         type: choice
-        default: "none"
+        default: "high"
         options:
           - "none"
           - "critical"
@@ -55,7 +55,7 @@ jobs:
 
       - name: Check pinned component versions against OSV
         env:
-          FAIL_ON: ${{ inputs.fail_on || 'none' }}
+          FAIL_ON: ${{ inputs.fail_on || 'high' }}
           IGNORE_UNFIXED: ${{ github.event_name == 'workflow_dispatch' && inputs.ignore_unfixed == false && 'false' || 'true' }}
         run: |
           args=(
