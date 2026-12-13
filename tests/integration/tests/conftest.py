@@ -271,6 +271,8 @@ def instances(
         instances.append(instance)
 
         util.preload_snaps(instance)
+        if config.REQUIRE_FIPS:
+            util.verify_fips_enabled(instance)
 
         h.open_ports(
             instance.id,
@@ -278,7 +280,8 @@ def instances(
         )
 
         if not no_setup:
-            util.setup_core_dumps(instance)
+            if config.INSPECTION_REPORTS_DIR:
+                util.setup_core_dumps(instance)
             util.setup_k8s_snap(instance)
 
             if config.USE_LOCAL_MIRROR:

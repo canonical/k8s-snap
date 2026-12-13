@@ -66,6 +66,9 @@ BARE_METAL_SSH_USER = os.getenv("TEST_BARE_METAL_SSH_USER") or "ubuntu"
 # usable GPU. Set it in CI jobs that run on dedicated GPU hardware.
 REQUIRE_GPU = (os.getenv("TEST_REQUIRE_GPU") or "") == "1"
 
+# REQUIRE_FIPS fails instance setup unless kernel FIPS and a FIPS core22 snap are active.
+REQUIRE_FIPS = (os.getenv("TEST_REQUIRE_FIPS") or "") == "1"
+
 # CONTAINERD_BASE_DIR relocates containerd files (needed when a system-wide
 # containerd is already installed at the default path, e.g. on non-provision arm64 IGX devices).
 CONTAINERD_BASE_DIR = os.getenv("TEST_CONTAINERD_BASE_DIR") or ""
@@ -180,6 +183,11 @@ MULTIPASS_DISK = os.getenv("TEST_MULTIPASS_DISK") or "20G"
 # Environment variables will be replaced before the file is used.
 MULTIPASS_CLOUD_INIT = os.getenv("TEST_MULTIPASS_CLOUD_INIT") or ""
 
+# MULTIPASS_REBOOT_AFTER_CLOUD_INIT restarts Multipass VMs after cloud-init completes.
+MULTIPASS_REBOOT_AFTER_CLOUD_INIT = (
+    os.getenv("TEST_MULTIPASS_REBOOT_AFTER_CLOUD_INIT") or ""
+) == "1"
+
 # JUJU_MODEL is the Juju model to use.
 JUJU_MODEL = os.getenv("TEST_JUJU_MODEL")
 
@@ -225,8 +233,7 @@ PRELOAD_SNAPS = (os.getenv("TEST_PRELOAD_SNAPS") or "1") == "1"
 # Cache and preload k8s snaps downloaded from store on host across test instances.
 CACHE_SNAPS = (os.getenv("TEST_CACHE_SNAPS") or "1") == "1"
 
-# The following snaps will be downloaded once per test run and preloaded
-# into the harness instances to reduce the number of downloads.
+# Preloaded snaps accept optional name=channel specs (e.g. core22=fips-updates/stable).
 DEFAULT_PRELOADED_SNAPS = ["snapd", "core20", "core22"]
 PRELOADED_SNAPS = (
     os.getenv("TEST_PRELOADED_SNAPS", "").strip().split() or DEFAULT_PRELOADED_SNAPS

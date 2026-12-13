@@ -18,6 +18,33 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        include:
+          - os: "ubuntu:22.04"
+            runner: "self-hosted-linux-amd64-jammy-medium-fips"
+            arch: "amd64"
+            channel: "latest/edge"
+          - os: "ubuntu:24.04"
+            runner: "self-hosted-linux-amd64-noble-medium-fips"
+            arch: "amd64"
+            channel: "latest/edge"
+    uses: $/.github/workflows/e2e-tests.yaml
+    with:
+      arch: ${{ matrix.arch }}
+      os: ${{ matrix.os }}
+      channel: ${{ matrix.channel }}
+      substrate: "lxd"
+      default-runner: ${{ matrix.runner }}
+      runner-tags: "{}"
+      test-tags: "up_to_weekly"
+      max-parallel: 10
+      skip-artifacts: true
+      extra-test-env: "TEST_REQUIRE_FIPS=1,TEST_VERSION_UPGRADE_MIN_RELEASE=1.34"
+
+  test-disa-stig:
+    name: Integration tests on DISA-STIG machine
+    strategy:
+      fail-fast: false
+      matrix:
         os: ["jammy", "noble"]
         arch: ["amd64"]
         channel: ["latest/edge"]
@@ -26,39 +53,13 @@ jobs:
       arch: ${{ matrix.arch }}
       os: ${{ matrix.os }}
       channel: ${{ matrix.channel }}
-      test-tags: 'up_to_weekly'
-      substrate: 'multipass'
-      extra-test-env: 'TEST_MULTIPASS_CLOUD_INIT=ubuntu-pro-fips-stig-${{ matrix.os }}.yaml,TEST_USE_LOCAL_MIRROR=0,TEST_PRELOAD_SNAPS=0'
-      runner-tags: |
-        {
-          "tests/test_version_upgrades.py::test_version_upgrades": [
-            "self-hosted",
-            "linux",
-            "noble",
-            "xlarge"
-          ],
-          "tests/test_version_upgrades.py::test_version_downgrades_with_rollback": [
-            "self-hosted",
-            "linux",
-            "noble",
-            "xlarge"
-          ],
-          "tests/test_version_upgrades.py::test_feature_upgrades_inplace": [
-            "self-hosted",
-            "linux",
-            "noble",
-            "xlarge"
-          ],
-          "tests/test_version_upgrades.py::test_feature_upgrades_rollout_upgrade": [
-            "self-hosted",
-            "linux",
-            "noble",
-            "xlarge"
-          ]
-        }
+      substrate: "multipass"
+      runner-tags: "{}"
+      test-tags: "pull_request"
+      skip-artifacts: true
+      extra-test-env: "TEST_MULTIPASS_CLOUD_INIT=ubuntu-pro-fips-stig-${{ matrix.os }}.yaml,TEST_MULTIPASS_REBOOT_AFTER_CLOUD_INIT=1,TEST_REQUIRE_FIPS=1,TEST_USE_LOCAL_MIRROR=0,TEST_PRELOAD_SNAPS=0"
     secrets:
       UBUNTU_PRO_TOKEN: ${{ secrets.UBUNTU_PRO_TOKEN }}
-      LAUNCHPAD_K8S_CI_BOT_PASSWORD: ${{ secrets.LAUNCHPAD_K8S_CI_BOT_PASSWORD }}
 
   test-weekly:
     name: Weekly LXD integration tests
@@ -76,23 +77,6 @@ jobs:
       test-tags: "up_to_weekly"
       parallel: true
       max-parallel: 10
-
-  test-multipass:
-    name: Weekly Multipass smoke tests
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ["24.04"]
-        arch: ["amd64"]
-        channel: ["latest/edge"]
-    uses: $/.github/workflows/e2e-tests.yaml
-    with:
-      arch: ${{ matrix.arch }}
-      os: ${{ matrix.os }}
-      channel: ${{ matrix.channel }}
-      substrate: "multipass"
-      test-tags: "pull_request"
-      extra-test-env: "TEST_USE_LOCAL_MIRROR=0"
   select-releases:
     name: Select published release channels and branches
     runs-on: ubuntu-latest
@@ -164,7 +148,7 @@ jobs:
     # We don't want to ping people of failed PRs.
     if: ${{ always() && github.event_name == 'schedule' }}
     # Note: Update results check below if you change the "needs" list.
-    needs: [test-on-fips, test-weekly, test-multipass, select-releases, cncf, docs, test-gpu]
+    needs: [test-on-fips, test-disa-stig, test-weekly, select-releases, cncf, docs, test-gpu]
     runs-on: ubuntu-latest
     steps:
       - name: Set current formatted date as env variable

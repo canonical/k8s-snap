@@ -49,7 +49,6 @@ runcmd:
   - sudo ufw allow in ssh
   - sudo ufw allow in 22
   - sudo ufw enable
-  - sudo reboot
 
 write_files:
   # This file is used to customize the USG tailoring for the DISA-STIG benchmark.
