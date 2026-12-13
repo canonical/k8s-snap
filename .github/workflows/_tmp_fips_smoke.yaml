@@ -1,0 +1,50 @@
+name: Tmp FIPS and DISA-STIG Smoke
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  diag-cilium-mount-cgroup:
+    name: Diag Cilium mount-cgroup on FIPS LXD
+    runs-on: self-hosted-linux-amd64-jammy-medium-fips
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/download-k8s-snap
+        id: download-snap
+        with:
+          channel: "latest/edge"
+      - uses: canonical/setup-lxd@8c6a87bfb56aa48f3fb9b830baa18562d8bfd4ee # v1
+        with:
+          bridges: "lxdbr0"
+          channel: "5.21/stable"
+      - name: Inspect cilium mount-cgroup init container logs
+        env:
+          SNAP_PATH: ${{ steps.download-snap.outputs.snap-path }}
+        run: |
+          lxc profile create k8s-integration
+          lxc profile edit k8s-integration < tests/integration/lxd-profile.yaml
+          snap download core22 --channel=fips-updates/stable --basename=core22 --target-directory=/tmp
+          lxc launch ubuntu:22.04 diag-k8s -p default -p k8s-integration
+          lxc exec diag-k8s -- snap wait system seed.loaded
+          lxc file push /tmp/core22.assert diag-k8s/tmp/core22.assert
+          lxc file push /tmp/core22.snap diag-k8s/tmp/core22.snap
+          lxc exec diag-k8s -- snap ack /tmp/core22.assert
+          lxc exec diag-k8s -- snap install /tmp/core22.snap
+          lxc file push "$SNAP_PATH" diag-k8s/tmp/k8s.snap
+          lxc exec diag-k8s -- snap install --classic --dangerous /tmp/k8s.snap
+          lxc exec diag-k8s -- k8s bootstrap
+          sleep 60
+          echo "=== PODS ==="
+          lxc exec diag-k8s -- k8s kubectl get pods -n kube-system -o wide || true
+          echo "=== DESCRIBE CILIUM ==="
+          lxc exec diag-k8s -- k8s kubectl describe pod -n kube-system -l k8s-app=cilium || true
+          echo "=== MOUNT-CGROUP LOGS ==="
+          lxc exec diag-k8s -- k8s kubectl logs -n kube-system -l k8s-app=cilium -c mount-cgroup || true
+          lxc exec diag-k8s -- k8s kubectl logs -n kube-system -l k8s-app=cilium -c mount-cgroup --previous || true
+          lxc rm diag-k8s --force
