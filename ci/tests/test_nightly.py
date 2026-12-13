@@ -1,545 +1,540 @@
 #
 # Copyright 2026 Canonical, Ltd.
 #
-import base64
-import hashlib
+
+import argparse
 import io
 import json
-import sys
+import os
+import tempfile
 import unittest
-import zipfile
-from pathlib import Path
-from unittest.mock import MagicMock, patch
+from email.message import Message
+from unittest import mock
 from urllib.error import HTTPError
+from urllib.request import Request
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from cmds import nightly  # noqa: E402
-
-_UUID = "0123abcd-4567-89ab-cdef-0123456789ab"
+from cmds import nightly
 
 
-def _zip(files: dict) -> bytes:
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as zf:
-        for name, content in files.items():
-            zf.writestr(name, content)
-    return buf.getvalue()
+def _http_error(code: int, headers: dict = None) -> HTTPError:
+    hdrs = Message()
+    for key, value in (headers or {}).items():
+        hdrs[key] = value
+    return HTTPError("https://api.github.com", code, "err", hdrs, None)
 
 
-def _json_response(payload: dict) -> MagicMock:
-    resp = MagicMock()
-    resp.__enter__.return_value = io.BytesIO(json.dumps(payload).encode("utf-8"))
-    resp.__exit__.return_value = False
-    return resp
-
-
-def _record(test: str, attempt: str, **fields) -> dict:
+def _job(
+    name: str,
+    status: str = "completed",
+    conclusion: str = "success",
+    run_attempt: int = 1,
+    job_id: int = 1,
+    runner_name: str = "runner-1",
+    head_sha: str = "abc",
+    html_url: str = "https://github.com/canonical/k8s-snap/actions/runs/1/job/1",
+) -> dict:
     return {
-        "os": "ubuntu:24.04",
-        "arch": "amd64",
-        "channel": "latest/edge",
-        "artifact": "",
-        "flavor": "",
-        "substrate": "lxd",
-        "test": test,
-        "attempt": attempt,
-        **fields,
+        "id": job_id,
+        "name": name,
+        "status": status,
+        "conclusion": conclusion,
+        "run_attempt": run_attempt,
+        "runner_name": runner_name,
+        "head_sha": head_sha,
+        "html_url": html_url,
     }
 
 
-class LatestResultArtifactsTests(unittest.TestCase):
-    def test_keeps_newest_live_result_artifact_per_cell(self):
-        artifacts = [
-            {"id": 1, "name": f"result-a-{_UUID}", "expired": False},
-            {"id": 3, "name": "result-a-ffffffff-ffff-ffff-ffff-ffffffffffff"},
-            {"id": 2, "name": f"result-b-{_UUID}", "expired": False},
-            {"id": 9, "name": f"result-b-{_UUID[::-1]}", "expired": True},
-            {"id": 5, "name": "inspection-reports-a", "expired": False},
-        ]
+class RetryAndRedirectTests(unittest.TestCase):
+    @mock.patch("cmds.nightly.time.sleep")
+    def test_retries_transient_http_errors_and_honors_retry_after(self, sleep):
+        calls = {"n": 0}
 
-        ids = [a["id"] for a in nightly.latest_result_artifacts(artifacts)]
+        def flaky():
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise _http_error(502)
+            if calls["n"] == 2:
+                raise _http_error(429, {"Retry-After": "12"})
+            if calls["n"] == 3:
+                raise _http_error(403, {"Retry-After": "15"})
+            return "ok"
 
-        self.assertEqual(ids, [3, 2])
-
-
-class AggregateResultsTests(unittest.TestCase):
-    def test_higher_attempt_wins_over_newer_artifact(self):
-        first = _record("t", "2", status="failure")
-        rerun = _record("t", "1", status="success")
-
-        self.assertEqual(nightly.aggregate_results([(1, first), (2, rerun)]), [first])
-
-    def test_newer_artifact_wins_on_same_attempt(self):
-        old = _record("t", "1", status="failure")
-        new = _record("t", "1", status="success")
-
-        self.assertEqual(nightly.aggregate_results([(2, new), (1, old)]), [new])
-
-    def test_unparsable_attempt_counts_as_zero(self):
-        broken = _record("t", "n/a", status="failure")
-        real = _record("t", "1", status="success")
-
-        self.assertEqual(nightly.aggregate_results([(5, broken), (1, real)]), [real])
-
-    def test_distinct_tests_are_kept(self):
-        a, b = _record("a", "1"), _record("b", "1")
-
-        self.assertEqual(nightly.aggregate_results([(1, a), (2, b)]), [a, b])
-
-
-def _runtime_token(scp: str) -> str:
-    claims = base64.urlsafe_b64encode(json.dumps({"scp": scp}).encode()).rstrip(b"=")
-    return f"header.{claims.decode()}.sig"
-
-
-class BackendIdsTests(unittest.TestCase):
-    def test_reads_results_scope_from_token(self):
-        token = _runtime_token("Actions.GenericRead:x Actions.Results:run-id:job-id")
-
-        self.assertEqual(nightly.backend_ids(token), ("run-id", "job-id"))
-
-    def test_rejects_token_without_results_scope(self):
-        with self.assertRaises(ValueError):
-            nightly.backend_ids(_runtime_token("Actions.GenericRead:x"))
-
-
-class ResultsServiceClientTests(unittest.TestCase):
-    def test_download_resolves_signed_url_from_camel_case_responses(self):
-        listed = {
-            "artifacts": [
-                {
-                    "workflowRunBackendId": "art-run",
-                    "workflowJobRunBackendId": "art-job",
-                    "databaseId": "42",
-                    "name": "result-x",
-                }
-            ]
-        }
-        blob = MagicMock()
-        blob.__enter__.return_value = io.BytesIO(b"zip-bytes")
-        responses = [
-            _json_response(listed),
-            _json_response({"signedUrl": "https://blob/x?sig=s"}),
-            blob,
-        ]
-        client = nightly.ResultsServiceClient(
-            "https://results.example/path", _runtime_token("Actions.Results:run:job")
+        self.assertEqual(nightly._with_retries(flaky, "op", attempts=4), "ok")
+        self.assertEqual(calls["n"], 4)
+        self.assertEqual(
+            [c.args[0] for c in sleep.call_args_list],
+            [2, 12, 15],
         )
 
-        with patch.object(nightly, "urlopen", side_effect=responses) as m:
-            data = client.download(42)
+    @mock.patch("cmds.nightly.time.sleep")
+    def test_caps_large_retry_after(self, sleep):
+        calls = {"n": 0}
 
-        self.assertEqual(data, b"zip-bytes")
-        list_req, signed_req = m.call_args_list[0].args[0], m.call_args_list[1].args[0]
-        self.assertEqual(
-            list_req.full_url,
-            "https://results.example/twirp/github.actions.results.api.v1."
-            "ArtifactService/ListArtifacts",
+        def flaky():
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise _http_error(429, {"Retry-After": "999"})
+            return "ok"
+
+        self.assertEqual(nightly._with_retries(flaky, "op", attempts=2), "ok")
+        sleep.assert_called_once_with(nightly._MAX_RETRY_AFTER_SECONDS)
+
+    @mock.patch("cmds.nightly.time.sleep")
+    def test_fails_fast_on_403_without_retry_after(self, sleep):
+        def forbidden():
+            raise _http_error(403)
+
+        with self.assertRaises(RuntimeError):
+            nightly._with_retries(forbidden, "op", attempts=3)
+        sleep.assert_not_called()
+
+    def test_redirect_handler_blocks_cross_origin_and_downgrade(self):
+        handler = nightly._GithubRedirectHandler()
+        req = Request("https://api.github.com/repos/canonical/k8s-snap/actions/runs/1")
+
+        with self.assertRaises(RuntimeError):
+            handler.redirect_request(
+                req, None, 302, "Found", {}, "https://evil.example/steal"
+            )
+        with self.assertRaises(RuntimeError):
+            handler.redirect_request(
+                req, None, 302, "Found", {}, "http://api.github.com/downgrade"
+            )
+
+        redirected = handler.redirect_request(
+            req,
+            None,
+            302,
+            "Found",
+            {},
+            "https://api.github.com/repos/canonical/k8s-snap/actions/runs/2",
         )
         self.assertEqual(
-            json.loads(list_req.data),
-            {
-                "workflow_run_backend_id": "run",
-                "workflow_job_run_backend_id": "job",
-                "id_filter": "42",
-            },
+            redirected.full_url,
+            "https://api.github.com/repos/canonical/k8s-snap/actions/runs/2",
         )
-        self.assertEqual(
-            json.loads(signed_req.data),
-            {
-                "workflow_run_backend_id": "art-run",
-                "workflow_job_run_backend_id": "art-job",
-                "name": "result-x",
-            },
-        )
-        self.assertEqual(m.call_args_list[2].args[0], "https://blob/x?sig=s")
-
-
-class ListRunArtifactsTests(unittest.TestCase):
-    def test_follows_pages_until_total_count(self):
-        pages = [
-            {"total_count": 3, "artifacts": [{"id": 1}, {"id": 2}]},
-            {"total_count": 3, "artifacts": [{"id": 3}]},
-        ]
-        with patch.object(
-            nightly, "urlopen", side_effect=[_json_response(p) for p in pages]
-        ) as m:
-            artifacts = nightly.list_run_artifacts("https://api", "o/r", "7", "tok")
-
-        self.assertEqual([a["id"] for a in artifacts], [1, 2, 3])
-        self.assertIn("page=2", m.call_args.args[0].full_url)
 
 
 class ListRunJobsTests(unittest.TestCase):
-    def test_follows_pages_until_total_count(self):
+    def test_paginates_with_latest_filter_and_deduplicates_across_pages(self):
         pages = [
-            {"total_count": 3, "jobs": [{"id": 1}, {"id": 2}]},
-            {"total_count": 3, "jobs": [{"id": 3}]},
+            {
+                "total_count": 3,
+                "jobs": [
+                    _job(
+                        "Integration (ubuntu:24.04, amd64, latest/edge) / a", job_id=1
+                    ),
+                    _job(
+                        "Integration (ubuntu:24.04, amd64, latest/edge) / b", job_id=2
+                    ),
+                ],
+            },
+            {
+                "total_count": 3,
+                "jobs": [
+                    _job(
+                        "Integration (ubuntu:24.04, amd64, latest/edge) / b", job_id=2
+                    ),
+                    _job(
+                        "Integration (ubuntu:24.04, amd64, latest/edge) / c", job_id=3
+                    ),
+                ],
+            },
         ]
-        with patch.object(
-            nightly, "urlopen", side_effect=[_json_response(p) for p in pages]
-        ) as m:
-            jobs = nightly.list_run_jobs("https://api", "o/r", "7", "tok")
+        seen_urls = []
+
+        def fake_get_json(url, headers):
+            seen_urls.append(url)
+            return pages[len(seen_urls) - 1]
+
+        with mock.patch("cmds.nightly._get_json", side_effect=fake_get_json):
+            jobs = nightly.list_run_jobs(
+                "https://api.github.com", "canonical/k8s-snap", "42", "tok"
+            )
 
         self.assertEqual([j["id"] for j in jobs], [1, 2, 3])
-        first_url = m.call_args_list[0].args[0].full_url
-        second_url = m.call_args_list[1].args[0].full_url
-        self.assertIn("filter=latest", first_url)
-        self.assertIn("page=2", second_url)
+        self.assertIn("filter=latest", seen_urls[0])
+        self.assertIn("page=1", seen_urls[0])
+        self.assertIn("page=2", seen_urls[1])
 
-
-class ParseIntegrationJobNameTests(unittest.TestCase):
-    def test_parses_normal_and_parameterized_node_ids(self):
-        self.assertEqual(
-            nightly.parse_integration_job_name(
-                "Integration (ubuntu:24.04, amd64, latest/edge) / test_smoke"
-            ),
-            ("ubuntu:24.04", "amd64", "latest/edge", "test_smoke"),
-        )
-        self.assertEqual(
-            nightly.parse_integration_job_name(
-                "Integration (ubuntu:26.04, arm64, 1.32-classic/edge) / "
-                "tests/test_version_upgrades.py::test_version_upgrades"
-            ),
-            (
-                "ubuntu:26.04",
-                "arm64",
-                "1.32-classic/edge",
-                "tests/test_version_upgrades.py::test_version_upgrades",
-            ),
-        )
-        self.assertEqual(
-            nightly.parse_integration_job_name(
-                "Integration (ubuntu:24.04, amd64, 1.37-classic/edge) / "
-                "tests/test_az.py::test_az[k8s-dqlite-True]"
-            ),
-            (
-                "ubuntu:24.04",
-                "amd64",
-                "1.37-classic/edge",
-                "tests/test_az.py::test_az[k8s-dqlite-True]",
-            ),
-        )
-
-    def test_rejects_non_integration_and_placeholder_test_jobs(self):
-        for name in (
-            "Integration (ubuntu:24.04, amd64, latest/edge) / Prepare Environment",
-            "Integration (ubuntu:24.04, amd64, latest/edge) / run-tests",
-            "Integration (ubuntu:24.04, amd64, latest/edge) / matrix.test",
-            "Integration (ubuntu:24.04, amd64, latest/edge) / ${{ matrix.test }}",
-            "Go candidate smoke test / tests/test_smoke.py::test_smoke",
-            "Build snap (Go candidate) / Build snap",
-            "Collect integration test results",
-        ):
-            self.assertIsNone(nightly.parse_integration_job_name(name))
-
-
-class ReconcileJobResultsTests(unittest.TestCase):
-    def _job(
-        self,
-        name: str,
-        conclusion: str = "success",
-        status: str = "completed",
-        html_url: str = "https://github.com/o/r/actions/runs/1/job/9",
-        run_attempt: int = 1,
-    ) -> dict:
-        return {
-            "name": name,
-            "status": status,
-            "conclusion": conclusion,
-            "runner_name": "runner-1",
-            "run_attempt": run_attempt,
-            "head_sha": "deadbeef",
-            "html_url": html_url,
-        }
-
-    def test_adds_nothing_when_artifacts_cover_all_jobs(self):
-        existing = [_record("tests/test_dns.py::test_dns", "1", status="success")]
-        jobs = [
-            self._job(
-                "Integration (ubuntu:24.04, amd64, latest/edge) / "
-                "tests/test_dns.py::test_dns"
+    def test_rejects_non_https_api_url(self):
+        with self.assertRaises(RuntimeError):
+            nightly.list_run_jobs(
+                "http://api.github.com", "canonical/k8s-snap", "42", "tok"
             )
-        ]
 
-        self.assertEqual(nightly.reconcile_job_results(existing, jobs), existing)
+    def test_aborts_when_pagination_exceeds_max_pages(self):
+        counter = {"id": 0}
 
-    def test_synthesizes_missing_failed_and_cancelled_jobs_only(self):
-        existing = [_record("tests/test_dns.py::test_dns", "1", status="success")]
+        def endless_page(_url, _headers):
+            counter["id"] += 1
+            return {
+                "total_count": 999999,
+                "jobs": [_job("other", job_id=counter["id"])],
+            }
+
+        with mock.patch("cmds.nightly._get_json", side_effect=endless_page):
+            with self.assertRaisesRegex(RuntimeError, "Exceeded 100 job pages"):
+                nightly.list_run_jobs(
+                    "https://api.github.com", "canonical/k8s-snap", "42", "tok"
+                )
+
+
+class CollectJobResultsTests(unittest.TestCase):
+    def test_parses_standard_parameterized_and_ignores_placeholders(self):
         jobs = [
-            self._job(
-                "Integration (ubuntu:24.04, amd64, latest/edge) / "
-                "tests/test_dns.py::test_dns",
+            _job(
+                "Integration (ubuntu:24.04, amd64, 1.37-classic/edge)"
+                " / tests/test_smoke.py::test_smoke",
+                job_id=1,
                 conclusion="success",
             ),
-            self._job(
-                "Integration (ubuntu:24.04, arm64, 1.35-classic/edge) / "
-                "tests/test_version_upgrades.py::test_version_upgrades",
-                conclusion="failure",
-                html_url="https://github.com/o/r/actions/runs/1/job/10",
-            ),
-            self._job(
-                "Integration (ubuntu:26.04, arm64, 1.32-classic/edge) / "
-                "tests/test_version_upgrades.py::test_version_upgrades",
-                conclusion="cancelled",
-                html_url="https://github.com/o/r/actions/runs/1/job/11",
-            ),
-            self._job(
-                "Integration (ubuntu:24.04, amd64, latest/edge) / "
-                "tests/test_in_progress.py::test_x",
-                conclusion="",
-                status="in_progress",
-            ),
-            self._job(
-                "Integration (ubuntu:24.04, amd64, latest/edge) / Prepare Environment",
+            _job(
+                "Integration (ubuntu:24.04, arm64, latest/edge)"
+                " / tests/test_az.py::test_az[k8s-dqlite-True]",
+                job_id=2,
                 conclusion="failure",
             ),
-            self._job(
+            _job(
+                "Integration (ubuntu:24.04, amd64, 1.37-classic/edge)"
+                " / Prepare Environment",
+                job_id=3,
+                conclusion="success",
+            ),
+            _job(
+                "Integration (ubuntu:24.04, amd64, 1.37-classic/edge) / run-tests",
+                job_id=4,
+                conclusion="failure",
+            ),
+            _job(
+                "Integration (ubuntu:24.04, amd64, 1.37-classic/edge) / matrix.test",
+                job_id=5,
+                conclusion="failure",
+            ),
+            _job(
+                "Integration (ubuntu:24.04, amd64, 1.37-classic/edge)"
+                " / ${{ matrix.test }}",
+                job_id=6,
+                conclusion="failure",
+            ),
+            _job("Collect integration test results", job_id=7, conclusion="success"),
+            _job(
                 "Go candidate smoke test / tests/test_smoke.py::test_smoke",
+                job_id=8,
                 conclusion="failure",
+            ),
+            _job(
+                "Integration (ubuntu:24.04, amd64, latest/edge) / test_pending",
+                job_id=9,
+                status="in_progress",
+                conclusion=None,
+            ),
+            _job(
+                "Integration (ubuntu:24.04, amd64, latest/edge) / test_skipped",
+                job_id=10,
+                conclusion="skipped",
             ),
         ]
 
-        reconciled = nightly.reconcile_job_results(existing, jobs)
-
-        self.assertEqual(len(reconciled), 3)
-        self.assertEqual(reconciled[0], existing[0])
+        out = nightly.collect_job_results(
+            jobs,
+            run_url="https://github.com/canonical/k8s-snap/actions/runs/99/attempts/1",
+        )
+        self.assertEqual(len(out), 2)
         self.assertEqual(
-            reconciled[1],
+            {(r["os"], r["arch"], r["channel"], r["test"], r["status"]) for r in out},
             {
-                "os": "ubuntu:24.04",
-                "arch": "arm64",
-                "channel": "1.35-classic/edge",
-                "revision": "",
-                "artifact": "",
-                "substrate": "lxd",
-                "flavor": "classic",
-                "runner": "runner-1",
-                "attempt": "1",
-                "sha": "deadbeef",
-                "source": "",
-                "run_url": "https://github.com/o/r/actions/runs/1/job/10",
-                "test": "tests/test_version_upgrades.py::test_version_upgrades",
-                "status": "failure",
+                (
+                    "ubuntu:24.04",
+                    "amd64",
+                    "1.37-classic/edge",
+                    "tests/test_smoke.py::test_smoke",
+                    "success",
+                ),
+                (
+                    "ubuntu:24.04",
+                    "arm64",
+                    "latest/edge",
+                    "tests/test_az.py::test_az[k8s-dqlite-True]",
+                    "failure",
+                ),
             },
         )
-        self.assertEqual(
-            reconciled[2]["os"],
-            "ubuntu:26.04",
-        )
-        self.assertEqual(reconciled[2]["channel"], "1.32-classic/edge")
-        self.assertEqual(reconciled[2]["status"], "cancelled")
-        self.assertEqual(
-            reconciled[2]["run_url"],
-            "https://github.com/o/r/actions/runs/1/job/11",
-        )
-
-    def test_keeps_artifact_record_without_duplicate_when_job_failed(self):
-        artifact_rec = _record(
-            "tests/test_version_upgrades.py::test_version_upgrades",
-            "1",
-            status="success",
-        )
-        jobs = [
-            self._job(
-                "Integration (ubuntu:24.04, amd64, latest/edge) / "
-                "tests/test_version_upgrades.py::test_version_upgrades",
-                conclusion="failure",
+        self.assertTrue(
+            all(
+                r["run_url"]
+                == "https://github.com/canonical/k8s-snap/actions/runs/99/attempts/1"
+                for r in out
             )
-        ]
-
-        self.assertEqual(
-            nightly.reconcile_job_results([artifact_rec], jobs), [artifact_rec]
         )
 
-    def test_replaces_stale_artifact_from_earlier_run_attempt(self):
-        stale = _record(
-            "tests/test_version_upgrades.py::test_version_upgrades",
-            "1",
-            status="success",
-        )
-        current = _record("tests/test_dns.py::test_dns", "2", status="success")
-        jobs = [
-            self._job(
-                "Integration (ubuntu:24.04, amd64, latest/edge) / "
-                "tests/test_version_upgrades.py::test_version_upgrades",
-                conclusion="failure",
-                html_url="https://github.com/o/r/actions/runs/1/job/30",
-                run_attempt=2,
-            ),
-            self._job(
-                "Integration (ubuntu:24.04, amd64, latest/edge) / "
-                "tests/test_dns.py::test_dns",
-                conclusion="failure",
-                run_attempt=2,
-            ),
-        ]
-
-        reconciled = nightly.reconcile_job_results([stale, current], jobs)
-
-        self.assertEqual(len(reconciled), 2)
-        self.assertEqual(reconciled[0]["status"], "failure")
-        self.assertEqual(reconciled[0]["attempt"], "2")
-        self.assertEqual(
-            reconciled[0]["run_url"],
-            "https://github.com/o/r/actions/runs/1/job/30",
-        )
-        self.assertEqual(reconciled[1], current)
-
-    def test_synthesizes_failed_prepare_for_empty_cell_and_ignores_placeholders(self):
-        jobs = [
-            self._job(
-                "Integration (ubuntu:26.04, arm64, 1.33-classic/edge) / "
-                "Prepare Environment",
-                conclusion="failure",
-                html_url="https://github.com/o/r/actions/runs/1/job/20",
-            ),
-            self._job(
-                "Integration (ubuntu:26.04, arm64, 1.33-classic/edge) / "
-                "${{ matrix.test }}",
-                conclusion="skipped",
-            ),
-            self._job(
-                "Integration (ubuntu:26.04, arm64, 1.34-classic/edge) / "
-                "Prepare Environment",
-                conclusion="cancelled",
-                html_url="https://github.com/o/r/actions/runs/1/job/21",
-            ),
-            self._job(
-                "Integration (ubuntu:26.04, arm64, 1.34-classic/edge) / matrix.test",
-                conclusion="skipped",
-            ),
-            self._job(
-                "Integration (ubuntu:26.04, arm64, 1.35-classic/edge) / "
-                "Prepare Environment",
-                conclusion="timed_out",
-                html_url="https://github.com/o/r/actions/runs/1/job/22",
-            ),
-            self._job(
-                "Integration (ubuntu:26.04, arm64, 1.35-classic/edge) / run-tests",
-                conclusion="skipped",
-            ),
-            self._job(
-                "Integration (ubuntu:26.04, arm64, 1.36-classic/edge) / "
-                "Prepare Environment",
-                conclusion="success",
-            ),
-        ]
-
-        reconciled = nightly.reconcile_job_results([], jobs)
-
-        self.assertEqual(
-            [(r["channel"], r["test"], r["status"], r["run_url"]) for r in reconciled],
+    def test_falls_back_to_job_html_url_when_run_url_omitted(self):
+        job_url = "https://github.com/canonical/k8s-snap/actions/runs/99/job/55"
+        out = nightly.collect_job_results(
             [
-                (
-                    "1.33-classic/edge",
-                    "Prepare Environment",
-                    "failure",
-                    "https://github.com/o/r/actions/runs/1/job/20",
-                ),
-                (
-                    "1.34-classic/edge",
-                    "Prepare Environment",
-                    "cancelled",
-                    "https://github.com/o/r/actions/runs/1/job/21",
-                ),
-                (
-                    "1.35-classic/edge",
-                    "Prepare Environment",
-                    "timed_out",
-                    "https://github.com/o/r/actions/runs/1/job/22",
-                ),
-            ],
+                _job(
+                    "Integration (ubuntu:24.04, amd64, latest/edge) / test_a",
+                    html_url=job_url,
+                )
+            ]
+        )
+        self.assertEqual(out[0]["run_url"], job_url)
+
+    def test_deduplicates_by_highest_attempt_and_id(self):
+        jobs = [
+            _job(
+                "Integration (ubuntu:24.04, amd64, latest/edge) / test_a",
+                conclusion="failure",
+                run_attempt=1,
+                job_id=10,
+            ),
+            _job(
+                "Integration (ubuntu:24.04, amd64, latest/edge) / test_a",
+                conclusion="success",
+                run_attempt=2,
+                job_id=20,
+            ),
+        ]
+        out = nightly.collect_job_results(jobs)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["status"], "success")
+        self.assertEqual(out[0]["attempt"], "2")
+
+    def test_preserves_special_test_conclusions_and_defaults_none_to_failure(self):
+        jobs = [
+            _job(
+                "Integration (ubuntu:24.04, amd64, latest/edge) / test_none",
+                job_id=1,
+                conclusion=None,
+            ),
+            _job(
+                "Integration (ubuntu:24.04, amd64, latest/edge) / test_empty",
+                job_id=2,
+                conclusion="",
+            ),
+            _job(
+                "Integration (ubuntu:24.04, amd64, latest/edge) / test_action",
+                job_id=3,
+                conclusion="action_required",
+            ),
+            _job(
+                "Integration (ubuntu:24.04, amd64, latest/edge) / test_stale",
+                job_id=4,
+                conclusion="stale",
+            ),
+            _job(
+                "Integration (ubuntu:24.04, amd64, latest/edge) / Prepare Environment",
+                job_id=5,
+                conclusion="neutral",
+            ),
+        ]
+        out = nightly.collect_job_results(jobs)
+        statuses = {r["test"]: r["status"] for r in out}
+        self.assertEqual(
+            statuses,
+            {
+                "test_none": "failure",
+                "test_empty": "failure",
+                "test_action": "action_required",
+                "test_stale": "stale",
+            },
         )
 
-    def test_replaces_stale_cell_results_and_ignores_skipped_test_jobs_on_prepare_retry(
+    def test_surfaces_failed_or_non_standard_prepare_when_cell_has_no_tests(self):
+        jobs = [
+            _job(
+                "Integration (ubuntu:24.04, amd64, 1.37-classic/edge)"
+                " / Prepare Environment",
+                conclusion="timed_out",
+                job_id=1,
+            ),
+            _job(
+                "Integration (ubuntu:24.04, arm64, latest/edge)"
+                " / Prepare Environment",
+                conclusion="startup_failure",
+                job_id=2,
+            ),
+            _job(
+                "Integration (ubuntu:24.04, arm64, 1.36-classic/edge)"
+                " / Prepare Environment",
+                conclusion=None,
+                job_id=3,
+            ),
+            _job(
+                "Integration (ubuntu:24.04, amd64, 1.37-classic/edge) / e2e-tests",
+                conclusion="skipped",
+                job_id=4,
+            ),
+        ]
+
+        out = nightly.collect_job_results(jobs)
+        by_channel = {r["channel"]: r for r in out}
+        self.assertEqual(by_channel["1.37-classic/edge"]["test"], "Prepare Environment")
+        self.assertEqual(by_channel["1.37-classic/edge"]["status"], "timed_out")
+        self.assertEqual(by_channel["latest/edge"]["status"], "startup_failure")
+        self.assertEqual(by_channel["1.36-classic/edge"]["status"], "failure")
+
+    def test_replaces_stale_cell_results_when_later_prepare_fails(self):
+        jobs = [
+            _job(
+                "Integration (ubuntu:24.04, amd64, 1.37-classic/edge) / test_dns",
+                conclusion="success",
+                run_attempt=1,
+                job_id=10,
+            ),
+            _job(
+                "Integration (ubuntu:24.04, amd64, 1.37-classic/edge)"
+                " / Prepare Environment",
+                conclusion="failure",
+                run_attempt=2,
+                job_id=20,
+            ),
+            _job(
+                "Integration (ubuntu:24.04, amd64, 1.37-classic/edge) / e2e-tests",
+                conclusion="skipped",
+                run_attempt=2,
+                job_id=21,
+            ),
+        ]
+
+        out = nightly.collect_job_results(jobs)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["test"], "Prepare Environment")
+        self.assertEqual(out[0]["status"], "failure")
+        self.assertEqual(out[0]["attempt"], "2")
+
+    def test_keeps_tests_when_tests_ran_on_same_or_newer_attempt_than_failed_prepare(
         self,
     ):
-        stale_cell_rec = _record(
-            "tests/test_dns.py::test_dns",
-            "1",
-            channel="1.33-classic/edge",
-            status="success",
-        )
-        other_cell_rec = _record(
-            "tests/test_dns.py::test_dns",
-            "1",
-            channel="latest/edge",
-            status="success",
-        )
         jobs = [
-            self._job(
-                "Integration (ubuntu:24.04, amd64, 1.33-classic/edge) / "
-                "Prepare Environment",
+            _job(
+                "Integration (ubuntu:24.04, amd64, 1.37-classic/edge)"
+                " / Prepare Environment",
                 conclusion="failure",
-                html_url="https://github.com/o/r/actions/runs/1/job/40",
-                run_attempt=2,
+                run_attempt=1,
+                job_id=10,
             ),
-            self._job(
-                "Integration (ubuntu:24.04, amd64, 1.33-classic/edge) / e2e-tests",
-                conclusion="skipped",
+            _job(
+                "Integration (ubuntu:24.04, amd64, 1.37-classic/edge)"
+                " / Prepare Environment",
+                conclusion="success",
                 run_attempt=2,
+                job_id=20,
+            ),
+            _job(
+                "Integration (ubuntu:24.04, amd64, 1.37-classic/edge) / test_dns",
+                conclusion="success",
+                run_attempt=2,
+                job_id=21,
             ),
         ]
 
-        reconciled = nightly.reconcile_job_results(
-            [stale_cell_rec, other_cell_rec], jobs
-        )
+        out = nightly.collect_job_results(jobs)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["test"], "test_dns")
+        self.assertEqual(out[0]["status"], "success")
 
+    def test_newer_successful_prepare_clears_older_prepare_failure(self):
+        jobs = [
+            _job(
+                "Integration (ubuntu:24.04, amd64, 1.37-classic/edge)"
+                " / Prepare Environment",
+                conclusion="failure",
+                run_attempt=1,
+                job_id=10,
+            ),
+            _job(
+                "Integration (ubuntu:24.04, amd64, 1.37-classic/edge)"
+                " / Prepare Environment",
+                conclusion="success",
+                run_attempt=2,
+                job_id=20,
+            ),
+        ]
+
+        self.assertEqual(nightly.collect_job_results(jobs), [])
+
+
+class CmdCollectResultsTests(unittest.TestCase):
+    def test_writes_aggregated_json_with_run_attempt_url(self):
+        jobs = [
+            _job(
+                "Integration (ubuntu:24.04, amd64, latest/edge) / test_smoke",
+                conclusion="success",
+                run_attempt=2,
+                job_id=101,
+            ),
+            _job(
+                "Integration (ubuntu:24.04, arm64, latest/edge) / test_network",
+                conclusion="cancelled",
+                run_attempt=2,
+                job_id=102,
+            ),
+        ]
+        env = {
+            "GITHUB_REPOSITORY": "canonical/k8s-snap",
+            "GITHUB_RUN_ID": "98765",
+            "GITHUB_RUN_ATTEMPT": "2",
+            "GITHUB_TOKEN": "tok",
+            "GITHUB_API_URL": "",
+            "GITHUB_SERVER_URL": "",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = os.path.join(tmp, "sub", "aggregated-results.json")
+            args = argparse.Namespace(output=out_path)
+            with mock.patch.dict(os.environ, env, clear=True):
+                with mock.patch("cmds.nightly.list_run_jobs", return_value=jobs):
+                    rc = nightly.cmd_collect_results(args)
+
+            self.assertEqual(rc, 0)
+            with open(out_path, encoding="utf-8") as f:
+                data = json.load(f)
+
+        self.assertEqual(len(data), 2)
         self.assertEqual(
-            [(r["channel"], r["test"], r["status"], r["attempt"]) for r in reconciled],
-            [
-                ("latest/edge", "tests/test_dns.py::test_dns", "success", "1"),
-                ("1.33-classic/edge", "Prepare Environment", "failure", "2"),
-            ],
+            data[0]["run_url"],
+            "https://github.com/canonical/k8s-snap/actions/runs/98765/attempts/2",
         )
+        self.assertEqual({r["status"] for r in data}, {"success", "cancelled"})
 
+    def test_warns_on_stderr_and_writes_empty_array_when_no_jobs(self):
+        env = {
+            "GITHUB_REPOSITORY": "canonical/k8s-snap",
+            "GITHUB_RUN_ID": "98765",
+            "GITHUB_TOKEN": "tok",
+        }
+        stderr = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = os.path.join(tmp, "aggregated-results.json")
+            args = argparse.Namespace(output=out_path)
+            with mock.patch.dict(os.environ, env, clear=True):
+                with mock.patch("cmds.nightly.list_run_jobs", return_value=[]):
+                    with mock.patch("sys.stderr", stderr):
+                        rc = nightly.cmd_collect_results(args)
+            with open(out_path, encoding="utf-8") as f:
+                data = json.load(f)
 
-@patch.object(nightly.time, "sleep")
-class FetchResultTests(unittest.TestCase):
-    def _artifact(self, data: bytes) -> dict:
-        digest = f"sha256:{hashlib.sha256(data).hexdigest()}"
-        return {"id": 42, "name": "result-x", "digest": digest}
+        self.assertEqual(rc, 0)
+        self.assertEqual(data, [])
+        self.assertIn("::warning::", stderr.getvalue())
 
-    def _fetch(self, client, artifact):
-        return nightly._with_retries(
-            "download artifact", nightly.fetch_result, client, artifact
-        )
-
-    def test_retries_connection_reset(self, _sleep):
-        data = _zip({"result.json": '{"status": "success"}'})
-        client = MagicMock()
-        client.download.side_effect = [ConnectionResetError("reset"), data]
-
-        self.assertEqual(
-            self._fetch(client, self._artifact(data)), {"status": "success"}
-        )
-        self.assertEqual(client.download.call_count, 2)
-
-    def test_gives_up_on_persistent_digest_mismatch(self, _sleep):
-        data = _zip({"result.json": "{}"})
-        client = MagicMock()
-        client.download.return_value = _zip({"result.json": '{"other": 1}'})
-
-        with self.assertRaisesRegex(RuntimeError, "digest validation failed"):
-            self._fetch(client, self._artifact(data))
-        self.assertEqual(client.download.call_count, nightly._ATTEMPTS)
-
-    def test_reports_missing_result_json(self, _sleep):
-        data = _zip({"other.txt": ""})
-        client = MagicMock()
-        client.download.return_value = data
-
-        with self.assertRaisesRegex(RuntimeError, "missing result.json"):
-            self._fetch(client, self._artifact(data))
-
-    def test_does_not_retry_client_errors(self, _sleep):
-        client = MagicMock()
-        client.download.side_effect = HTTPError("url", 401, "Unauthorized", {}, None)
-
-        with self.assertRaisesRegex(RuntimeError, "401"):
-            self._fetch(client, self._artifact(b""))
-        self.assertEqual(client.download.call_count, 1)
+    def test_returns_error_code_on_api_or_malformed_response_failure(self):
+        env = {
+            "GITHUB_REPOSITORY": "canonical/k8s-snap",
+            "GITHUB_RUN_ID": "98765",
+            "GITHUB_TOKEN": "tok",
+        }
+        for exc in (RuntimeError("boom"), KeyError("jobs")):
+            stderr = io.StringIO()
+            with tempfile.TemporaryDirectory() as tmp:
+                args = argparse.Namespace(output=os.path.join(tmp, "out.json"))
+                with mock.patch.dict(os.environ, env, clear=True):
+                    with mock.patch("cmds.nightly.list_run_jobs", side_effect=exc):
+                        with mock.patch("sys.stderr", stderr):
+                            rc = nightly.cmd_collect_results(args)
+            self.assertEqual(rc, 1)
+            self.assertIn("::error::", stderr.getvalue())
 
 
 if __name__ == "__main__":

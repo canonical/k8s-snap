@@ -500,6 +500,23 @@ class MattermostDetailsTablesTests(unittest.TestCase):
         self.assertIn("### Channel Matrix", out)
         self.assertIn("### Top Failing Tests", out)
 
+    def test_empty_results_report_danger_and_keep_env_run_link(self):
+        env = {"GITHUB_REPOSITORY": "canonical/k8s-snap", "GITHUB_RUN_ID": "42"}
+        with patch.dict("os.environ", env, clear=True):
+            color = mattermost._determine_color([])
+            payload = mattermost._build_summary_payload("chan-1", [], "Nightly", color)
+
+        self.assertEqual(color, "danger")
+        att = payload["attachments"][0]
+        self.assertTrue(att["title"].startswith(":x: "))
+        self.assertIn(
+            "[View Run](https://github.com/canonical/k8s-snap/actions/runs/42)",
+            att["text"],
+        )
+        self.assertEqual(
+            mattermost.build_details_message([]), "_No test results recorded._"
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
