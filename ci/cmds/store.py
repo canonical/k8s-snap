@@ -3,8 +3,11 @@
 #
 """Snap Store and Charmhub channel helpers shared by ``k8s-ci`` and CI tests."""
 
+import argparse
 import json
 import random
+import re
+import sys
 import time
 from datetime import timezone
 from email.utils import parsedate_to_datetime
@@ -88,18 +91,146 @@ def query_info(kind: str, name: str, auth_token: Optional[str] = None) -> dict:
         time.sleep(_retry_delay(attempt, retry_after))
 
 
-def channel_available(info: dict, channel: str) -> bool:
+def _channel_matches(ch: dict, channel: str, arch: Optional[str] = None) -> bool:
+    if arch and ch.get("architecture") != arch:
+        return False
+    if ch.get("name") == channel:
+        return True
+    track = ch.get("track")
+    risk = ch.get("risk")
+    if not track or not risk:
+        return False
+    branch = ch.get("branch")
+    canonical = f"{track}/{risk}/{branch}" if branch else f"{track}/{risk}"
+    return canonical == channel
+
+
+def channel_available(info: dict, channel: str, arch: Optional[str] = None) -> bool:
     """
     Check if a channel is published in a store info response.
 
     Args:
         info: The response from ``query_info``.
-        channel: The full channel name (e.g. '1.33/stable', '1.33-classic/stable').
+        channel: The full channel name (e.g. '1.33/stable', 'latest/edge').
+        arch: Optional architecture filter (e.g. 'amd64').
 
     Returns:
         True if the channel exists, False otherwise.
     """
     return any(
-        entry.get("channel", {}).get("name") == channel
+        _channel_matches(entry.get("channel", {}), channel, arch=arch)
         for entry in info.get("channel-map", [])
     )
+
+
+def list_release_channels(
+    info: dict,
+    *,
+    arch: str = "amd64",
+    flavor: str = "classic",
+    risk: str = "stable",
+) -> list[str]:
+    """Return sorted release channels matching arch, flavor, and risk."""
+    if flavor and flavor != "strict":
+        track_re = re.compile(rf"^(\d+)\.(\d+)-{re.escape(flavor)}$")
+    else:
+        track_re = re.compile(r"^(\d+)\.(\d+)$")
+
+    matched: dict[tuple[int, int], str] = {}
+    for entry in info.get("channel-map", []):
+        ch = entry.get("channel", {})
+        if ch.get("architecture") != arch or ch.get("risk") != risk or ch.get("branch"):
+            continue
+        track = ch.get("track") or ""
+        m = track_re.match(track)
+        if m:
+            matched[(int(m.group(1)), int(m.group(2)))] = f"{track}/{risk}"
+
+    return [matched[key] for key in sorted(matched)]
+
+
+def add_store_cmds(parser: argparse.ArgumentParser) -> None:
+    """Register Snap Store and Charmhub subcommands."""
+    store_parser = parser.add_parser(
+        "store", help="Snap Store and Charmhub channel helpers."
+    )
+    store_sub = store_parser.add_subparsers(
+        dest="store_command", required=True, title="store commands"
+    )
+
+    p = store_sub.add_parser(
+        "list-channels",
+        help="Print published release channels as a JSON array.",
+    )
+    p.add_argument(
+        "--kind",
+        choices=sorted(_INFO_URLS),
+        default="snap",
+        help="Store type to query (default: snap)",
+    )
+    p.add_argument(
+        "--name",
+        default="k8s",
+        help="Snap or charm name to query (default: k8s)",
+    )
+    p.add_argument(
+        "--arch",
+        default="amd64",
+        help="Architecture to filter by (default: amd64)",
+    )
+    p.add_argument(
+        "--flavor",
+        default="classic",
+        help="Track flavor to match, e.g. 'classic' or 'strict' (default: classic)",
+    )
+    p.add_argument(
+        "--risk",
+        default="stable",
+        help="Channel risk level to match (default: stable)",
+    )
+    p.add_argument(
+        "--include",
+        action="append",
+        default=[],
+        help="Additional published channel to prepend (repeatable, e.g. latest/edge)",
+    )
+    p.set_defaults(func=cmd_list_channels)
+
+
+def cmd_list_channels(args: argparse.Namespace) -> int:
+    """Query the store and print matching release channels as a JSON array."""
+    try:
+        info = query_info(args.kind, args.name)
+    except (OSError, HTTPException, ValueError) as exc:
+        print(f"failed to query {args.kind} '{args.name}': {exc}", file=sys.stderr)
+        return 1
+
+    release_channels = list_release_channels(
+        info, arch=args.arch, flavor=args.flavor, risk=args.risk
+    )
+    if not release_channels:
+        print(
+            f"no matching {args.flavor}/{args.risk} channels found for "
+            f"{args.kind} '{args.name}' ({args.arch})",
+            file=sys.stderr,
+        )
+        return 1
+
+    channels: list[str] = []
+    for extra in args.include or []:
+        if not channel_available(info, extra, arch=args.arch):
+            print(
+                f"requested channel '{extra}' not available for "
+                f"{args.kind} '{args.name}' ({args.arch})",
+                file=sys.stderr,
+            )
+            return 1
+        if extra not in channels:
+            channels.append(extra)
+
+    for ch in release_channels:
+        if ch not in channels:
+            channels.append(ch)
+
+    print(json.dumps(channels))
+    return 0

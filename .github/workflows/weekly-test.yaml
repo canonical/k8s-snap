@@ -93,23 +93,32 @@ jobs:
       substrate: "multipass"
       test-tags: "pull_request"
       extra-test-env: "TEST_USE_LOCAL_MIRROR=0"
+  select-cncf-channels:
+    name: Select CNCF conformance channels
+    runs-on: ubuntu-latest
+    outputs:
+      channels: ${{ steps.channels.outputs.channels }}
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Detect published stable channels
+        id: channels
+        run: |
+          channels=$(python3 ci/k8s-ci.py store list-channels --arch amd64 --flavor classic --risk stable --include latest/edge)
+          echo "Selected CNCF channels: $channels"
+          echo "channels=$channels" >> "$GITHUB_OUTPUT"
+
   cncf:
     name: CNCF conformance test
+    needs: [select-cncf-channels]
     strategy:
       fail-fast: false
       matrix:
         os: ["ubuntu:22.04", "ubuntu:24.04", "ubuntu:26.04"]
         arch: ["amd64"]
-        channel:
-          [
-            "latest/edge",
-            "1.32-classic/stable",
-            "1.33-classic/stable",
-            "1.34-classic/stable",
-            "1.35-classic/stable",
-            "1.36-classic/stable",
-            "1.37-classic/stable",
-          ]
+        channel: ${{ fromJson(needs.select-cncf-channels.outputs.channels) }}
     uses: $/.github/workflows/e2e-tests.yaml
     with:
       arch: ${{ matrix.arch }}
@@ -159,7 +168,7 @@ jobs:
     # We don't want to ping people of failed PRs.
     if: ${{ always() && github.event_name == 'schedule' }}
     # Note: Update results check below if you change the "needs" list.
-    needs: [test-on-fips, test-weekly, test-multipass, cncf, docs, test-gpu]
+    needs: [test-on-fips, test-weekly, test-multipass, select-cncf-channels, cncf, docs, test-gpu]
     runs-on: ubuntu-latest
     steps:
       - name: Set current formatted date as env variable
