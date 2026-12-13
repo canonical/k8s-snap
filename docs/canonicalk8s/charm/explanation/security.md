@@ -93,10 +93,10 @@ any of the remaining guidelines according to their needs. Read more about CIS
 hardening on our [CIS explanation page].
 
 <!-- LINKS -->
-[Juju security documentation]:https://canonical-juju.readthedocs-hosted.com/en/latest/user/explanation/juju-security/
-[Machine authentication]: https://canonical-juju.readthedocs-hosted.com/en/latest/user/reference/ssh-key/
-[Working with multiple users]: https://canonical-juju.readthedocs-hosted.com/en/latest/user/howto/manage-users
-[Juju user types]: https://canonical-juju.readthedocs-hosted.com/en/latest/user/reference/user/
+[Juju security documentation]:https://documentation.ubuntu.com/juju/latest/explanation/juju-security/
+[Machine authentication]: https://documentation.ubuntu.com/juju/latest/reference/ssh-key/
+[Working with multiple users]: https://documentation.ubuntu.com/juju/latest/howto/manage-users/
+[Juju user types]: https://documentation.ubuntu.com/juju/latest/reference/user/
 [CIS explanation page]: /snap/explanation/security/cis
 [hardening guide]: /snap/howto/security/hardening
 [Center for Internet Security (CIS) Kubernetes benchmark]: https://www.cisecurity.org/benchmark/kubernetes
