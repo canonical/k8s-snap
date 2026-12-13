@@ -2287,6 +2287,27 @@ def verify_fips_enabled(instance: harness.Instance) -> None:
     )
 
 
+def configure_lxd_fips_openssl(instance: harness.Instance) -> None:
+    """Copy FIPS OpenSSL libraries from core22 into an LXD container's system libdir."""
+    # Host-namespace helpers (e.g. cilium's nsenter mount-cgroup) resolve container libcrypto.so.3.
+    script = (
+        "found=0; "
+        "for fips in /snap/core22/current/usr/lib/*/ossl-modules-3/fips.so; do "
+        '  [ -f "$fips" ] || continue; '
+        "  found=1; "
+        '  arch=$(basename "$(dirname "$(dirname "$fips")")"); '
+        '  src="/snap/core22/current/usr/lib/${arch}"; '
+        '  dst="/usr/lib/${arch}"; '
+        '  mkdir -p "${dst}/ossl-modules-3"; '
+        '  cp -f "${src}/libcrypto.so.3" "${dst}/libcrypto.so.3"; '
+        '  cp -f "${src}/libssl.so.3" "${dst}/libssl.so.3"; '
+        '  cp -f "$fips" "${dst}/ossl-modules-3/fips.so"; '
+        "done; "
+        'test "$found" -eq 1'
+    )
+    instance.exec(["sh", "-ec", script])
+
+
 def status_output_matches(
     p: subprocess.CompletedProcess, status_pattern: List[str]
 ) -> bool:

@@ -273,6 +273,8 @@ def instances(
         util.preload_snaps(instance)
         if config.REQUIRE_FIPS:
             util.verify_fips_enabled(instance)
+            if config.SUBSTRATE == "lxd":
+                util.configure_lxd_fips_openssl(instance)
 
         h.open_ports(
             instance.id,

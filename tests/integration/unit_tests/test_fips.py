@@ -186,3 +186,17 @@ def test_verify_fips_enabled_fails_when_core22_missing():
 
     with pytest.raises(AssertionError, match="FIPS core22"):
         util.verify_fips_enabled(instance)
+
+
+def test_configure_lxd_fips_openssl_copies_core22_fips_libs():
+    instance = MagicMock()
+    instance.id = "k8s-fips-lxd"
+
+    util.configure_lxd_fips_openssl(instance)
+
+    instance.exec.assert_called_once()
+    cmd = instance.exec.call_args.args[0]
+    assert cmd[:2] == ["sh", "-ec"]
+    assert "/snap/core22/current/usr/lib/*/ossl-modules-3/fips.so" in cmd[2]
+    assert "libcrypto.so.3" in cmd[2]
+    assert "libssl.so.3" in cmd[2]
