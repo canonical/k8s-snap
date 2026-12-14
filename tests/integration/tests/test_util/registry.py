@@ -8,8 +8,7 @@ from pathlib import Path
 from string import Template
 from typing import List, Optional
 
-from test_util import config, util
-from test_util.harness import Harness, Instance
+from test_util import config, harness, util
 
 LOG = logging.getLogger(__name__)
 
@@ -19,7 +18,7 @@ class Mirror:
         self,
         name: str,
         port: int,
-        remote: str,
+        remote: Optional[str] = None,
         username: Optional[str] = None,
         password: Optional[str] = None,
     ):
@@ -29,7 +28,8 @@ class Mirror:
         Args:
             name (str): The name of the mirror.
             port (int): The port of the mirror.
-            remote (str): The remote URL of the upstream registry.
+            remote (str, optional): The remote URL of the upstream registry.
+                When omitted, the registry runs in standalone writable mode.
             username (str, optional): Authentication username.
             password (str, optional): Authentication password.
         """
@@ -42,60 +42,72 @@ class Mirror:
 
 class Registry:
 
-    def __init__(self, h: Harness):
+    def __init__(self, h: harness.Harness, proxy: bool = True):
         """
         Initialize the Registry object.
 
         Args:
             h (Harness): The test harness object.
+            proxy (bool): Configure mirrors as pull-through proxy caches when
+                True, or standalone writable registries when False.
         """
         self.registry_url = config.REGISTRY_URL
         self.registry_version = config.REGISTRY_VERSION
-        self.harness: Harness = h
+        self.harness: harness.Harness = h
+        self.proxy = proxy
         self._mirrors: List[Mirror] = self.get_configured_mirrors()
-        self.instance: Instance = self.harness.new_instance(name_suffix="-registry")
-
-        arch = self.instance.arch
-        util.stubbornly(retries=5, delay_s=10).on(self.instance).exec(
-            [
-                "curl",
-                "-L",
-                "--fail",
-                f"{self.registry_url}/{self.registry_version}/registry_{self.registry_version[1:]}_linux_{arch}.tar.gz",
-                "-o",
-                f"/tmp/registry_{self.registry_version}_linux_{arch}.tar.gz",
-            ]
+        self.instance: Optional[harness.Instance] = self.harness.new_instance(
+            name_suffix="-registry"
         )
 
-        self.instance.exec(
-            [
-                "tar",
-                "xzvf",
-                f"/tmp/registry_{self.registry_version}_linux_{arch}.tar.gz",
-                "-C",
-                "/bin/",
-                "registry",
-            ],
-        )
+        try:
+            arch = self.instance.arch
+            tarball = f"registry_{self.registry_version[1:]}_linux_{arch}.tar.gz"
+            archive_path = f"/tmp/registry_{self.registry_version}_linux_{arch}.tar.gz"
+            util.stubbornly(retries=5, delay_s=10).on(self.instance).exec(
+                [
+                    "curl",
+                    "-L",
+                    "--fail",
+                    f"{self.registry_url}/{self.registry_version}/{tarball}",
+                    "-o",
+                    archive_path,
+                ]
+            )
 
-        self._ip = util.get_default_ip(self.instance)
+            self.instance.exec(
+                [
+                    "tar",
+                    "xzvf",
+                    archive_path,
+                    "-C",
+                    "/bin/",
+                    "registry",
+                ],
+            )
 
-        self.add_mirrors()
+            self._ip = util.get_default_ip(self.instance)
 
-        # Setup the k8s snap on the instance.
-        # Default to latest/edge/classic channel as this version is only needed to collect logs.
-        # This would fail if the `TEST_SNAP` environment variable is not set which however has
-        # valid use cases, e.g. in the promotion scenarios.
-        util.preload_snaps(self.instance)
-        util.setup_k8s_snap(
-            self.instance, Path("/"), config.SNAP or "latest/edge/classic"
-        )
+            self.add_mirrors()
+
+            # Setup the k8s snap on the instance.
+            # Default to latest/edge/classic channel as this version is only needed to collect logs.
+            # This would fail if the `TEST_SNAP` environment variable is not set which however has
+            # valid use cases, e.g. in the promotion scenarios.
+            util.preload_snaps(self.instance)
+            util.setup_k8s_snap(
+                self.instance, Path("/"), config.SNAP or "latest/edge/classic"
+            )
+        except Exception:
+            self.cleanup()
+            raise
 
     def get_configured_mirrors(self) -> List[Mirror]:
         mirrors: List[Mirror] = []
+        required_fields = ["name", "port", "remote"] if self.proxy else ["name", "port"]
         for mirror_dict in config.MIRROR_LIST:
-            for field in ["name", "port", "remote"]:
-                if field not in mirror_dict:
+            for field in required_fields:
+                if not mirror_dict.get(field):
                     raise Exception(
                         f"Invalid 'TEST_MIRROR_LIST' configuration. Missing field: {field}"
                     )
@@ -103,9 +115,9 @@ class Registry:
             mirror = Mirror(
                 mirror_dict["name"],
                 mirror_dict["port"],
-                mirror_dict["remote"],
-                mirror_dict.get("username"),
-                mirror_dict.get("password"),
+                mirror_dict["remote"] if self.proxy else None,
+                mirror_dict.get("username") if self.proxy else None,
+                mirror_dict.get("password") if self.proxy else None,
             )
             mirrors.append(mirror)
         return mirrors
@@ -118,9 +130,6 @@ class Registry:
         substitutes = {
             "NAME": mirror.name,
             "PORT": mirror.port,
-            "REMOTE": mirror.remote,
-            "USERNAME": mirror.username or "",
-            "PASSWORD": mirror.password or "",
         }
 
         self.instance.exec(["mkdir", "-p", "/etc/distribution"])
@@ -129,11 +138,18 @@ class Registry:
         with open(
             config.REGISTRY_DIR / "registry-config.yaml", "r"
         ) as registry_template:
-            src = Template(registry_template.read())
+            config_content = Template(registry_template.read()).substitute(substitutes)
+            if mirror.remote:
+                config_content += (
+                    f"proxy:\n"
+                    f"  remoteurl: {mirror.remote}\n"
+                    f"  username: {mirror.username or ''}\n"
+                    f"  password: {mirror.password or ''}\n"
+                )
             self.instance.exec(
                 ["dd", f"of=/etc/distribution/{mirror.name}.yaml"],
                 sensitive_kwargs=True,
-                input=str.encode(src.substitute(substitutes)),
+                input=str.encode(config_content),
             )
 
         with open(config.REGISTRY_DIR / "registry.service", "r") as registry_template:

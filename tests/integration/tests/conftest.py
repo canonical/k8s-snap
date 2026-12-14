@@ -142,10 +142,22 @@ def registry(h: harness.Harness) -> Optional[Registry]:
 
 
 @pytest.fixture(scope="function")
-def function_scoped_registry(h: harness.Harness) -> Registry:
-    registry = Registry(h)
+def function_scoped_registry(
+    h: harness.Harness,
+) -> Generator[Registry, None, None]:
+    registry = Registry(h, proxy=False)
     yield registry
-    registry.cleanup()
+
+    if config.SKIP_CLEANUP:
+        LOG.warning("Skipping clean-up of registry instance, delete it on your own")
+        return
+
+    try:
+        if config.INSPECTION_REPORTS_DIR and registry.instance:
+            LOG.debug("Generating inspection report for function-scoped registry")
+            _generate_inspection_report(h, registry.instance.id)
+    finally:
+        registry.cleanup()
 
 
 @pytest.fixture(scope="session", autouse=True)

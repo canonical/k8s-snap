@@ -10,8 +10,6 @@ from test_util import harness
 from test_util import registry as reg
 from test_util import tags, util
 
-REGISTRY_PORT = 5000
-
 
 def setup_proxy(proxy: harness.Instance):
     """Installs and configures Squid proxy on the given instance."""
@@ -142,40 +140,72 @@ def test_airgapped_with_image_mirror(
     setup_containerd_proxy(registry.instance, proxy_ip)
     registry.exec("sudo k8s bootstrap".split())
 
-    # Mirror images
+    # Mirror images into the standalone local registry.
     out = registry.exec(["k8s", "list-images"], capture_output=True, text=True)
     images = out.stdout.splitlines()
-    for image in images:
-        link = "/".join(image.split("/")[1:])
-        tag = f"{registry_ip}:{REGISTRY_PORT}/{link}"
-        # Pull the image from the upstream registry and push it to the local registry.
-        # Pipe the pull and push output to /dev/null as ctr is very verbose.
-        registry.exec(
-            (
-                "export $(grep -v '^#' /etc/environment | xargs) && "
-                + f"/snap/k8s/current/bin/ctr images pull --all-platforms {image} > /dev/null"
-            ).split()
+    platform = f"linux/{registry.instance.arch}"
+    mirror_ports = {mirror.name: mirror.port for mirror in registry.mirrors}
+    proxy_url = f"http://{proxy_ip}:3128"
+    no_proxy = f"localhost,127.0.0.1,{registry_ip}"
+    proxy_env = [
+        "env",
+        f"http_proxy={proxy_url}",
+        f"https_proxy={proxy_url}",
+        f"HTTP_PROXY={proxy_url}",
+        f"HTTPS_PROXY={proxy_url}",
+        f"no_proxy={no_proxy}",
+        f"NO_PROXY={no_proxy}",
+    ]
+    no_proxy_env = [
+        "env",
+        "-u",
+        "http_proxy",
+        "-u",
+        "https_proxy",
+        "-u",
+        "HTTP_PROXY",
+        "-u",
+        "HTTPS_PROXY",
+    ]
+
+    for image in (line.strip() for line in images if line.strip()):
+        assert "/" in image, f"Image {image!r} is missing a registry host prefix"
+        host, link = image.split("/", 1)
+        assert (
+            host in mirror_ports
+        ), f"No local mirror configured for image registry {host!r} ({image})"
+        tag = f"{registry_ip}:{mirror_ports[host]}/{link}"
+        util.stubbornly(retries=5, delay_s=10).on(registry.instance).exec(
+            [
+                *proxy_env,
+                "/snap/k8s/current/bin/ctr",
+                "images",
+                "pull",
+                "--platform",
+                platform,
+                image,
+            ],
+            timeout=300,
         )
         registry.exec(
-            (
-                "export $(grep -v '^#' /etc/environment | xargs) && "
-                + f"/snap/k8s/current/bin/ctr images tag {image} {tag}"
-            ).split()
+            ["/snap/k8s/current/bin/ctr", "images", "tag", "--force", image, tag],
+            capture_output=True,
         )
-
-        # The 443 port is required to upload to the local registry. So, we need to temporarily allow it.
-        registry.exec("iptables -D OUTPUT -p tcp --dport 443 -j REJECT".split())
-        registry.exec("iptables -A OUTPUT -p tcp --dport 443 -j ACCEPT".split())
-
-        registry.exec(
-            (
-                "export $(grep -v '^#' /etc/environment | xargs) && "
-                + f"/snap/k8s/current/bin/ctr images push --plain-http {tag} > /dev/null"
-            ).split()
+        # Push only the selected platform manifest rather than an incomplete index.
+        util.stubbornly(retries=3, delay_s=5).on(registry.instance).exec(
+            [
+                *no_proxy_env,
+                "/snap/k8s/current/bin/ctr",
+                "images",
+                "push",
+                "--local",
+                "--plain-http",
+                "--platform",
+                platform,
+                tag,
+            ],
+            timeout=300,
         )
-
-        registry.exec("iptables -D OUTPUT -p tcp --dport 443 -j ACCEPT".split())
-        registry.exec("iptables -A OUTPUT -p tcp --dport 443 -j REJECT".split())
 
     # Simulate airgap by cutting off proxy
     registry.exec("iptables -D OUTPUT -p tcp --dport 3128 -j ACCEPT".split())
@@ -189,7 +219,7 @@ def test_airgapped_with_image_mirror(
         == 7
     )
 
-    restrict_network(instance, allow_ports=[REGISTRY_PORT])
+    restrict_network(instance, allow_ports=list(mirror_ports.values()))
     util.setup_k8s_snap(instance, Path("/"))
     registry.apply_configuration(instance)
     instance.exec("sudo k8s bootstrap".split())
