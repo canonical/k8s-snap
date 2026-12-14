@@ -596,7 +596,7 @@ def test_loadbalancer_bgp_bfd_session(instances: List[harness.Instance]):
     def reach_service():
         util.stubbornly(retries=40, delay_s=5).on(router).until(
             lambda p: "Welcome to nginx!" in p.stdout.decode()
-        ).exec(["curl", "--max-time", "5", service_ip])
+        ).exec(["curl", "--noproxy", "*", "--max-time", "5", service_ip])
 
     LOG.info("Waiting for the router to learn %s over BGP ...", service_ip)
     util.wait_for_json(router, routes_cmd, route_learned)
