@@ -614,6 +614,7 @@ def setup_k8s_snap(
         )
 
     configure_cpuset_controller(instance)
+    install_snapd(instance, tmp_path)
 
     if cached_snaps and which_snap in cached_snaps:
         LOG.info("Install k8s snap from cache for %s", which_snap)
@@ -649,6 +650,19 @@ def setup_k8s_snap(
     if connect_interfaces:
         LOG.info("Ensure k8s interfaces and network requirements")
         instance.exec(["/snap/k8s/current/k8s/hack/init.sh"], stdout=subprocess.DEVNULL)
+
+
+def install_snapd(instance: harness.Instance, tmp_path: Path = Path("/home/ubuntu")):
+    """Install snapd from TEST_SNAPD_SNAP, if set."""
+    if not config.SNAPD_SNAP:
+        return
+    LOG.info("Install snapd from %s", config.SNAPD_SNAP)
+    remote = (tmp_path / "snapd.snap").as_posix()
+    instance.send_file(config.SNAPD_SNAP, remote)
+    cmd = ["snap", "install", "--dangerous", remote]
+    stubbornly(retries=5, delay_s=10).on(instance).exec(cmd, timeout=60 * 5)
+    out = instance.exec(["snap", "version"], capture_output=True, text=True)
+    LOG.info("snap version:\n%s", out.stdout)
 
 
 def snap_channel_args(channel: str) -> List[str]:
