@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 from typing import List
 
-from tenacity import retry_if_exception
+from tenacity import RetryError, retry_if_exception
 from test_util import config
 from test_util.harness import Harness, HarnessError, Instance
 from test_util.util import run, stubbornly
@@ -299,10 +299,14 @@ class MultipassHarness(Harness):
             raise HarnessError(f"unknown instance {instance_id}")
 
         try:
+            # Stop then start so QEMU exits before booting, avoiding multipass restart's race.
             stubbornly(delay_s=5, retries=20).exec(
-                ["multipass", "restart", instance_id], timeout=60 * 5
+                ["multipass", "stop", instance_id], timeout=60 * 5
             )
-        except subprocess.CalledProcessError as e:
+            stubbornly(delay_s=5, retries=20).exec(
+                ["multipass", "start", instance_id], timeout=60 * 5
+            )
+        except (subprocess.CalledProcessError, RetryError) as e:
             raise HarnessError(f"failed to restart instance {instance_id}") from e
 
     def open_ports(self, instance_id: str, ports: List[int]):

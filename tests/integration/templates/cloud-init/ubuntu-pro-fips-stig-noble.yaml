@@ -2,11 +2,10 @@ package_update: true
 package_upgrade: true
 packages:
   - ubuntu-advantage-tools
-snap:
-  commands:
-    00: 'snap install core22 --channel=fips-updates/stable || snap refresh core22 --channel=fips-updates/stable'
 runcmd:
   - echo "Installing Ubuntu Pro FIPS STIG Noble template"
+  - sudo snap wait system seed.loaded
+  - 'if snap list core22 >/dev/null 2>&1; then sudo snap refresh core22 --channel=fips-updates/stable; else sudo snap install core22 --channel=fips-updates/stable; fi'
   - sudo pro attach $TEST_UBUNTU_PRO_TOKEN --no-auto-enable
   - sudo pro enable fips-updates --assume-yes
   - |
