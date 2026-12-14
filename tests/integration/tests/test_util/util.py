@@ -2308,6 +2308,15 @@ def configure_lxd_fips_openssl(instance: harness.Instance) -> None:
     instance.exec(["sh", "-ec", script])
 
 
+def ensure_fips_instance(instance: harness.Instance) -> None:
+    """Verify FIPS is active and configure LXD containers with core22 FIPS OpenSSL libs."""
+    if not config.REQUIRE_FIPS:
+        return
+    verify_fips_enabled(instance)
+    if config.SUBSTRATE == "lxd":
+        configure_lxd_fips_openssl(instance)
+
+
 def status_output_matches(
     p: subprocess.CompletedProcess, status_pattern: List[str]
 ) -> bool:

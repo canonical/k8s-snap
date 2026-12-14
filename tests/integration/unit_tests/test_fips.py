@@ -200,3 +200,90 @@ def test_configure_lxd_fips_openssl_copies_core22_fips_libs():
     assert "/snap/core22/current/usr/lib/*/ossl-modules-3/fips.so" in cmd[2]
     assert "libcrypto.so.3" in cmd[2]
     assert "libssl.so.3" in cmd[2]
+
+
+def test_ensure_fips_instance_noop_when_disabled(monkeypatch):
+    monkeypatch.setattr(config, "REQUIRE_FIPS", False)
+    instance = MagicMock()
+
+    with (
+        patch("test_util.util.verify_fips_enabled") as mock_verify,
+        patch("test_util.util.configure_lxd_fips_openssl") as mock_configure,
+    ):
+        util.ensure_fips_instance(instance)
+
+    mock_verify.assert_not_called()
+    mock_configure.assert_not_called()
+
+
+def test_ensure_fips_instance_configures_lxd_openssl_after_verify(monkeypatch):
+    monkeypatch.setattr(config, "REQUIRE_FIPS", True)
+    monkeypatch.setattr(config, "SUBSTRATE", "lxd")
+    instance = MagicMock()
+    events = []
+
+    with (
+        patch(
+            "test_util.util.verify_fips_enabled",
+            side_effect=lambda inst: events.append(("verify", inst)),
+        ),
+        patch(
+            "test_util.util.configure_lxd_fips_openssl",
+            side_effect=lambda inst: events.append(("configure", inst)),
+        ),
+    ):
+        util.ensure_fips_instance(instance)
+
+    assert events == [("verify", instance), ("configure", instance)]
+
+
+def test_ensure_fips_instance_skips_lxd_openssl_on_multipass(monkeypatch):
+    monkeypatch.setattr(config, "REQUIRE_FIPS", True)
+    monkeypatch.setattr(config, "SUBSTRATE", "multipass")
+    instance = MagicMock()
+
+    with (
+        patch("test_util.util.verify_fips_enabled") as mock_verify,
+        patch("test_util.util.configure_lxd_fips_openssl") as mock_configure,
+    ):
+        util.ensure_fips_instance(instance)
+
+    mock_verify.assert_called_once_with(instance)
+    mock_configure.assert_not_called()
+
+
+def test_registry_init_ensures_fips_between_preload_and_k8s_setup(monkeypatch):
+    from test_util.registry import Registry
+
+    monkeypatch.setattr(config, "MIRROR_LIST", [])
+    monkeypatch.setattr(config, "SNAP", "latest/edge/classic")
+
+    instance = MagicMock()
+    instance.arch = "amd64"
+    harness = MagicMock()
+    harness.new_instance.return_value = instance
+
+    events = []
+    with (
+        patch("test_util.util.stubbornly"),
+        patch("test_util.util.get_default_ip", return_value="10.0.0.10"),
+        patch(
+            "test_util.util.preload_snaps",
+            side_effect=lambda inst: events.append(("preload", inst)),
+        ),
+        patch(
+            "test_util.util.ensure_fips_instance",
+            side_effect=lambda inst: events.append(("fips", inst)),
+        ),
+        patch(
+            "test_util.util.setup_k8s_snap",
+            side_effect=lambda inst, snap: events.append(("setup_k8s", inst, snap)),
+        ),
+    ):
+        Registry(harness)
+
+    assert events == [
+        ("preload", instance),
+        ("fips", instance),
+        ("setup_k8s", instance, "latest/edge/classic"),
+    ]

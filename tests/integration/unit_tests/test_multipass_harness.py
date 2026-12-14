@@ -321,3 +321,38 @@ def test_multipass_harness_skips_post_cloud_init_reboot_unless_configured(
         harness.new_instance()
 
     harness.restart_instance.assert_not_called()
+
+
+def test_multipass_harness_restart_stops_then_starts_instance():
+    harness = MultipassHarness()
+    harness.instances.add("vm-1")
+    cmds = []
+
+    def fake_util_run(cmd, **kwargs):
+        cmds.append((cmd, kwargs.get("timeout")))
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
+
+    with patch("test_util.util.run", side_effect=fake_util_run):
+        harness.restart_instance("vm-1")
+
+    assert cmds == [
+        (["multipass", "stop", "vm-1"], 300),
+        (["multipass", "start", "vm-1"], 300),
+    ]
+
+
+def test_multipass_harness_restart_raises_harness_error_when_stop_fails():
+    harness = MultipassHarness()
+    harness.instances.add("vm-1")
+
+    with (
+        patch(
+            "test_util.util.run",
+            side_effect=subprocess.CalledProcessError(
+                returncode=2, cmd=["multipass", "stop", "vm-1"]
+            ),
+        ),
+        patch("tenacity.nap.time.sleep"),
+        pytest.raises(HarnessError, match="failed to restart instance vm-1"),
+    ):
+        harness.restart_instance("vm-1")
