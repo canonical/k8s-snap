@@ -337,6 +337,11 @@ Run the following commands on nodes that host workloads. In the default
 deployment the control plane nodes functions as workers and they may need
 to be hardened.
 
+The following settings are set as kubelet arguments rather than in a
+[kubelet configuration drop-in file](/snap/howto/kubelet-config.md), because kube-bench
+audits only the arguments and the base file
+`/var/snap/k8s/common/args/kubelet-config.yaml`.
+
 #### Protect kernel defaults
 
 ```{note}
@@ -433,7 +438,8 @@ repeat_checks "sudo k8s kubectl get nodes" "Ready"
 <!-- Charm end here -->
 
 <!-- SPREAD
-# Normalize anonymous authentication flag for testing
+# Normalize anonymous authentication flag for testing. Only snaps that still
+# pass the flag have it; on others the file is unchanged.
 sudo sed -i 's/--anonymous-auth="false"/--anonymous-auth=false/' /var/snap/k8s/common/args/kubelet
 -->
 

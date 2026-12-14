@@ -2298,6 +2298,7 @@ the `--client-ca-file`.
 
 ```
 CAFILE=$(ps -ef | grep kubelet | grep -v apiserver | grep -- --client-ca-file= | awk -F '--client-ca-file=' '{print $2}' | awk '{print $1}' | uniq)
+if test -z $CAFILE; then CAFILE=$(awk '/clientCAFile:/ {print $2}' /var/snap/k8s/common/args/kubelet-config.yaml); fi
 if test -z $CAFILE; then CAFILE=/etc/kubernetes/pki/client-ca.crt; fi
 if test -e $CAFILE; then stat -c permissions=%a $CAFILE; fi
 ```
@@ -2328,6 +2329,7 @@ Run the following command to modify the ownership of the
 
 ```
 CAFILE=$(ps -ef | grep kubelet | grep -v apiserver | grep -- --client-ca-file= | awk -F '--client-ca-file=' '{print $2}' | awk '{print $1}' | uniq)
+if test -z $CAFILE; then CAFILE=$(awk '/clientCAFile:/ {print $2}' /var/snap/k8s/common/args/kubelet-config.yaml); fi
 if test -z $CAFILE; then CAFILE=/etc/kubernetes/pki/client-ca.crt; fi
 if test -e $CAFILE; then stat -c %U:%G $CAFILE; fi
 ```
@@ -2349,16 +2351,18 @@ validate permissions set to 600
 **Remediation:**
 
 Run the following command (using the config file location
-identified in the Audit step)
+identified in the Audit step). The drop-in files in
+`/var/snap/k8s/common/args/kubelet-config.d/` override the configuration file
+and are covered as well.
 
 
-`chmod 600 /var/snap/k8s/common/args/kubelet`
+`chmod 600 /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet-config.d/*.conf`
 
 
 **Audit (as root):**
 
 ```
-/bin/sh -c "if test -e /var/snap/k8s/common/args/kubelet; then stat -c permissions=%a /var/snap/k8s/common/args/kubelet; fi"
+/bin/sh -c 'for f in /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet-config.d/*.conf; do if test -e "$f"; then stat -c permissions=%a "$f"; fi; done'
 ```
 
 **Expected output:**
@@ -2378,16 +2382,18 @@ validate file ownership is set to root:root
 **Remediation:**
 
 Run the following command (using the config file location
-identified in the Audit step)
+identified in the Audit step). The drop-in files in
+`/var/snap/k8s/common/args/kubelet-config.d/` override the configuration file
+and are covered as well.
 
 
-`chown root:root /var/snap/k8s/common/args/kubelet`
+`chown root:root /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet-config.d/*.conf`
 
 
 **Audit (as root):**
 
 ```
-/bin/sh -c "if test -e /var/snap/k8s/common/args/kubelet; then stat -c %U:%G /var/snap/k8s/common/args/kubelet; fi"
+/bin/sh -c 'for f in /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet-config.d/*.conf; do if test -e "$f"; then stat -c %U:%G "$f"; fi; done'
 ```
 
 **Expected output:**
@@ -2408,10 +2414,19 @@ Ensure that the `--anonymous-auth` argument is set to false
 **Remediation:**
 
 Edit the kubelet configuration file
-`/var/snap/k8s/common/args/kubelet` on each worker node and set the following
-argument.
+`/var/snap/k8s/common/args/kubelet-config.yaml` on each worker node and set
+the following field. Make sure the `--anonymous-auth` argument is not set to
+true in `/var/snap/k8s/common/args/kubelet`, as arguments override the
+configuration file.
 
-`--anonymous-auth=false`
+Drop-in files in `/var/snap/k8s/common/args/kubelet-config.d/` override
+the configuration file, so make sure they do not set a different value.
+
+```
+authentication:
+  anonymous:
+    enabled: false
+```
 
 Restart the kubelet service.
 
@@ -2421,13 +2436,14 @@ Restart the kubelet service.
 **Audit (as root):**
 
 ```
-/bin/cat /var/snap/k8s/common/args/kubelet
+/bin/sh -c "cat /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet-config.d/*.conf /var/snap/k8s/common/args/kubelet 2>/dev/null"
 ```
 
 **Expected output:**
 
 ```
---anonymous-auth=false
+authentication.anonymous.enabled is set to false and
+--anonymous-auth is not set, or set to false
 ```
 
 #### CIS Control 4.2.2
@@ -2441,10 +2457,18 @@ Ensure that the `--authorization-mode` argument is not set to
 **Remediation:**
 
 Edit the kubelet configuration file
-`/var/snap/k8s/common/args/kubelet` on each worker node and set the following
-argument.
+`/var/snap/k8s/common/args/kubelet-config.yaml` on each worker node and set
+the following field. Make sure the `--authorization-mode` argument is not set
+in `/var/snap/k8s/common/args/kubelet`, as arguments override the
+configuration file.
 
-`--authorization-mode=Webhook`
+Drop-in files in `/var/snap/k8s/common/args/kubelet-config.d/` override
+the configuration file, so make sure they do not set a different value.
+
+```
+authorization:
+  mode: Webhook
+```
 
 Restart the kubelet service:
 
@@ -2454,13 +2478,14 @@ Restart the kubelet service:
 **Audit (as root):**
 
 ```
-/bin/cat /var/snap/k8s/common/args/kubelet
+/bin/sh -c "cat /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet-config.d/*.conf /var/snap/k8s/common/args/kubelet 2>/dev/null"
 ```
 
 **Expected output:**
 
 ```
---authorization-mode=Webhook
+authorization.mode is set to Webhook and
+--authorization-mode is not set, or set to Webhook
 ```
 
 #### CIS Control 4.2.3
@@ -2474,10 +2499,19 @@ appropriate
 **Remediation:**
 
 Edit the kubelet configuration file
-`/var/snap/k8s/common/args/kubelet` on each worker node and set the following
-argument.
+`/var/snap/k8s/common/args/kubelet-config.yaml` on each worker node and set
+the following field. Make sure the `--client-ca-file` argument is not set to a
+different file in `/var/snap/k8s/common/args/kubelet`, as arguments override
+the configuration file.
 
-`--client-ca-file=/etc/kubernetes/pki/client-ca.crt`
+Drop-in files in `/var/snap/k8s/common/args/kubelet-config.d/` override
+the configuration file, so make sure they do not set a different value.
+
+```
+authentication:
+  x509:
+    clientCAFile: /etc/kubernetes/pki/client-ca.crt
+```
 
 Restart the kubelet service:
 
@@ -2487,13 +2521,15 @@ Restart the kubelet service:
 **Audit (as root):**
 
 ```
-/bin/cat /var/snap/k8s/common/args/kubelet
+/bin/sh -c "cat /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet-config.d/*.conf /var/snap/k8s/common/args/kubelet 2>/dev/null"
 ```
 
 **Expected output:**
 
 ```
---client-ca-file=/etc/kubernetes/pki/client-ca.crt
+authentication.x509.clientCAFile is set to
+/etc/kubernetes/pki/client-ca.crt and --client-ca-file is not set,
+or set to /etc/kubernetes/pki/client-ca.crt
 ```
 
 #### CIS Control 4.2.4
@@ -2506,10 +2542,15 @@ Verify that the `--read-only-port` argument is set to 0
 **Remediation:**
 
 Edit the kubelet configuration file
-`/var/snap/k8s/common/args/kubelet` on each worker node and set the following
-argument.
+`/var/snap/k8s/common/args/kubelet-config.yaml` on each worker node and set
+the following field. Make sure the `--read-only-port` argument is not set to a
+non-zero value in `/var/snap/k8s/common/args/kubelet`, as arguments override
+the configuration file.
 
-`--read-only-port=0`
+Drop-in files in `/var/snap/k8s/common/args/kubelet-config.d/` override
+the configuration file, so make sure they do not set a different value.
+
+`readOnlyPort: 0`
 
 Restart the kubelet service:
 
@@ -2519,13 +2560,14 @@ Restart the kubelet service:
 **Audit (as root):**
 
 ```
-/bin/cat /var/snap/k8s/common/args/kubelet
+/bin/sh -c "cat /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet-config.d/*.conf /var/snap/k8s/common/args/kubelet 2>/dev/null"
 ```
 
 **Expected output:**
 
 ```
---read-only-port=0
+readOnlyPort is set to 0 and --read-only-port is not set, or set
+to 0
 ```
 
 #### CIS Control 4.2.5
@@ -2699,13 +2741,19 @@ arguments are set as appropriate
 
 **Remediation:**
 
-Edit the kubelet configuration file `/var/snap/k8s/common/args/kubelet` on each
-worker node and
-set the following arguments:
+Edit the kubelet configuration file
+`/var/snap/k8s/common/args/kubelet-config.yaml` on each worker node and
+set the following fields. Make sure the `--tls-cert-file` and
+`--tls-private-key-file` arguments are not set to different files in
+`/var/snap/k8s/common/args/kubelet`, as arguments override the configuration
+file.
+
+Drop-in files in `/var/snap/k8s/common/args/kubelet-config.d/` override
+the configuration file, so make sure they do not set a different value.
 
 ```
---tls-private-key-file=<path/to/private-key-file>
---tls-cert-file=<path/to/tls-certificate-file>
+tlsCertFile: <path/to/tls-certificate-file>
+tlsPrivateKeyFile: <path/to/private-key-file>
 ```
 
 Restart the kubelet service.
@@ -2716,14 +2764,14 @@ Restart the kubelet service.
 **Audit (as root):**
 
 ```
-/bin/cat /var/snap/k8s/common/args/kubelet
+/bin/sh -c "cat /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet-config.d/*.conf /var/snap/k8s/common/args/kubelet 2>/dev/null"
 ```
 
 **Expected output:**
 
 ```
---tls-cert-file=/etc/kubernetes/pki/kubelet.crt and --tls-
-private-key-file=/etc/kubernetes/pki/kubelet.key
+tlsCertFile is set to /etc/kubernetes/pki/kubelet.crt and
+tlsPrivateKeyFile is set to /etc/kubernetes/pki/kubelet.key
 ```
 
 #### CIS Control 4.2.11
@@ -2800,18 +2848,26 @@ Cryptographic Ciphers
 
 **Remediation:**
 
-Edit the kubelet configuration file `/var/snap/k8s/common/args/kubelet` on each
-worker node and
-set the `--tls-cipher-suites` parameter as follows, or to a
-subset of these values.
+Edit the kubelet configuration file
+`/var/snap/k8s/common/args/kubelet-config.yaml` on each worker node and
+set the `tlsCipherSuites` field as follows, or to a
+subset of these values. Make sure the `--tls-cipher-suites` argument is not
+set in `/var/snap/k8s/common/args/kubelet`, as arguments override the
+configuration file.
+
+Drop-in files in `/var/snap/k8s/common/args/kubelet-config.d/` override
+the configuration file, so make sure they do not set a different value.
 
 ```
---tls-cipher-suites=TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
-TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_ECDSA_WITH_C
-HACHA20_POLY1305,TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,TLS_E
-CDHE_RSA_WITH_CHACHA20_POLY1305,TLS_ECDHE_ECDSA_WITH_AES_256
-_GCM_SHA384,TLS_RSA_WITH_AES_256_GCM_SHA384,TLS_RSA_WITH_AES
-_128_GCM_SHA256
+tlsCipherSuites:
+  - TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+  - TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+  - TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305
+  - TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+  - TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+  - TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305
+  - TLS_RSA_WITH_AES_128_GCM_SHA256
+  - TLS_RSA_WITH_AES_256_GCM_SHA384
 ```
 
 Restart the kubelet service.
@@ -2822,17 +2878,14 @@ Restart the kubelet service.
 **Audit (as root):**
 
 ```
-/bin/cat /var/snap/k8s/common/args/kubelet
+/bin/sh -c "cat /var/snap/k8s/common/args/kubelet-config.yaml /var/snap/k8s/common/args/kubelet-config.d/*.conf /var/snap/k8s/common/args/kubelet 2>/dev/null"
 ```
 
 **Expected output:**
 
 ```
---tls-cipher-suites=TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,TLS_
-ECDHE_RSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_ECDSA_WITH_CHACHA20_
-POLY1305,TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_RSA_WIT
-H_CHACHA20_POLY1305,TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,TLS_
-RSA_WITH_AES_256_GCM_SHA384,TLS_RSA_WITH_AES_128_GCM_SHA256
+tlsCipherSuites contains only the values listed above and
+--tls-cipher-suites is not set
 ```
 
 ### RBAC and service accounts

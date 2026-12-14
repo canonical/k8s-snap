@@ -84,6 +84,11 @@ extra-node-kubelet-args:
 EOF
 ```
 
+The kubelet logs a deprecation warning for arguments that can also be set in
+its configuration file, such as `--max-pods`, but they still apply. To set
+them in the kubelet configuration instead, see
+[how to configure the kubelet](/snap/howto/kubelet-config.md).
+
 On the worker node, join the cluster with the token generated from the output of
 the `get-join-token` command and the `custom_config.yaml` file.
 
