@@ -129,4 +129,4 @@ clusterctl describe cluster peaches
 <!-- LINKS -->
 [provision]: ./provision.md
 [CAPI-templates]: https://github.com/canonical/cluster-api-k8s/tree/main/templates
-[clusterctl]: https://cluster-api.sigs.k8s.io/clusterctl/overview
+[clusterctl]: https://cluster-api.sigs.k8s.io/reference/clusterctl/overview
