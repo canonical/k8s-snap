@@ -118,4 +118,4 @@ the control plane nodes.
 
 <!-- LINKS -->
 [getting started tutorial]: /capi/tutorial/getting-started.md
-[upstream docs around pivoting]: https://cluster-api.sigs.k8s.io/clusterctl/commands/move#pivot
+[upstream docs around pivoting]: https://cluster-api.sigs.k8s.io/reference/clusterctl/commands/move#pivot
