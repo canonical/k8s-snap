@@ -258,7 +258,6 @@ def containerd_cfgdir(request) -> str:
 @pytest.fixture(scope="function")
 def instances(
     h: harness.Harness,
-    registry: Registry,
     node_count: int,
     disable_k8s_bootstrapping: bool,
     required_ports: List[int],
@@ -274,6 +273,12 @@ def instances(
     """
     if node_count <= 0:
         pytest.xfail("Test requested 0 or fewer instances, skip this test.")
+
+    registry: Optional[Registry] = (
+        request.getfixturevalue("registry")
+        if not no_setup and config.USE_LOCAL_MIRROR
+        else None
+    )
 
     LOG.info(f"Creating {node_count} instances")
     instances: List[harness.Instance] = []
@@ -295,7 +300,7 @@ def instances(
                 util.setup_core_dumps(instance)
             util.setup_k8s_snap(instance)
 
-            if config.USE_LOCAL_MIRROR:
+            if registry:
                 registry.apply_configuration(instance, containerd_cfgdir)
 
     if not disable_k8s_bootstrapping and not no_setup:
