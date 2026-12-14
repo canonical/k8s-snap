@@ -8,10 +8,12 @@ Security subcommands for ``k8s-ci``.
 release branches, tracks new vs known alerts between runs, and posts a short
 triage summary to Mattermost via incoming webhook, threading the full
 new/known/resolved tables as a bot reply underneath. The report replaces
-manual triage on the GitHub security page.
+manual triage on the GitHub security page. Requires ``gh`` authenticated with a
+token that can read code scanning alerts, plus a Mattermost bot token and
+server URL to thread the details reply.
 
-Requires ``gh`` authenticated with a token that can read code scanning alerts,
-plus a Mattermost bot token and server URL to thread the details reply.
+``security check-osv`` checks pinned build-scripts component versions against
+the OSV vulnerability API.
 """
 
 import argparse
@@ -27,6 +29,7 @@ from typing import Any
 
 from cmds.github import gh_api
 from cmds.mattermost import post_summary_and_thread_details
+from cmds.osv import add_osv_cmd
 
 DEFAULT_BRANCH = "main"
 RELEASE_BRANCH = re.compile(r"release-(\d+)\.(\d+)")
@@ -84,6 +87,8 @@ def add_security_cmds(parser: argparse.ArgumentParser) -> None:
     )
     p.add_argument("--full", action="store_true", help="Always post (even if no delta)")
     p.set_defaults(func=cmd_triage)
+
+    add_osv_cmd(security_sub)
 
 
 def _gh_list(endpoint: str) -> list[dict[str, Any]]:
