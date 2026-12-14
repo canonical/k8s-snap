@@ -721,7 +721,13 @@ def remove_k8s_snap(instance: harness.Instance, retries: int = 40):
         raise
 
     LOG.info("Waiting for kubelet and containerd mounts to go away...")
-    target_mounts = ["/var/lib/kubelet/pods", "/run/containerd/io.containerd"]
+    if config.FLAVOR == "strict":
+        target_mounts = [
+            "/var/snap/k8s/common/var/lib/kubelet/pods",
+            "/var/snap/k8s/common/run/containerd",
+        ]
+    else:
+        target_mounts = ["/var/lib/kubelet/pods", "/run/containerd/io.containerd"]
     last_lingering_mounts: List[str] = []
 
     def _no_lingering_mounts(p: subprocess.CompletedProcess) -> bool:
@@ -2526,15 +2532,20 @@ def diverged_cluster_memberships(
     # datastore membership
     datastore = status.get("datastore", {}).get("type")
     if datastore == "etcd":
+        pki_dir = (
+            "/var/snap/k8s/common/etc/kubernetes/pki"
+            if config.FLAVOR == "strict"
+            else "/etc/kubernetes/pki"
+        )
         proc = control_node.exec(
             [
                 "curl",
                 "--cacert",
-                "/etc/kubernetes/pki/etcd/ca.crt",
+                f"{pki_dir}/etcd/ca.crt",
                 "--cert",
-                "/etc/kubernetes/pki/apiserver-etcd-client.crt",
+                f"{pki_dir}/apiserver-etcd-client.crt",
                 "--key",
-                "/etc/kubernetes/pki/apiserver-etcd-client.key",
+                f"{pki_dir}/apiserver-etcd-client.key",
                 "https://127.0.0.1:2379/v3/cluster/member/list",
                 "-X",
                 "POST",
