@@ -12,6 +12,7 @@ options found in this script.
 
 import argparse
 import logging
+import re
 import sys
 import yaml
 from packaging.version import Version
@@ -38,6 +39,9 @@ KUBERNETES_VERSION_MARKER = "https://dl.k8s.io/release/stable.txt"
 
 # Containerd release branch to track. The most recent tag in the branch will be used.
 CONTAINERD_RELEASE_BRANCH = "release/2.3"
+
+# Root release tags only; excludes Go sub-module tags and pre-releases.
+ETCD_RELEASE_TAG_RE = re.compile(r"^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$")
 
 # Helm release semver limit
 #
@@ -126,6 +130,27 @@ def get_runc_version() -> str:
         return util.read_file(dir / "script/setup/runc-version")
 
 
+def get_etcd_version() -> str:
+    """Get latest etcd patch version for the branch's current minor series."""
+    etcd_repo = util.read_file(COMPONENTS / "etcd/repository")
+    current_version = util.read_file(COMPONENTS / "etcd/version")
+    # Pin to the branch's current minor series; etcd minor upgrades need migration work.
+    pinned_minor = parse_version(current_version)
+    if pinned_minor is None or len(pinned_minor.release) < 2:
+        raise ValueError(f"Invalid current etcd version: {current_version!r}")
+
+    tags = util.git_ls_remote_tags(etcd_repo)
+    root_tags = (tag for tag in tags if ETCD_RELEASE_TAG_RE.match(tag))
+    by_etcd_releases = is_valid_version(pinned_minor)
+    releases = sorted(filter(by_etcd_releases, map(parse_version, root_tags)))
+    if not releases:
+        raise ValueError(
+            f"No valid etcd releases found for {pinned_minor.major}.{pinned_minor.minor}"
+        )
+
+    return f"v{releases[-1]}"
+
+
 def get_helm_version() -> str:
     """Get latest version of helm"""
 
@@ -153,6 +178,7 @@ def update_component_versions(dry_run: bool):
         ("cni", get_cni_version),
         ("containerd", get_containerd_version),
         ("runc", get_runc_version),
+        ("etcd", get_etcd_version),
         ("helm", get_helm_version),
     ]:
         LOG.info("Updating version for %s", component)
