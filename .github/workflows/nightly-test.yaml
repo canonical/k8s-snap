@@ -32,6 +32,7 @@ jobs:
           echo "Selected nightly channels: $channels"
           echo "channels=$channels" >> "$GITHUB_OUTPUT"
 
+  # ci/cmds/nightly.py parses this job name and matrix key order (os, arch, channel).
   test-integration:
     name: Integration
     needs: [select-channels]
@@ -49,7 +50,6 @@ jobs:
       test-tags: "up_to_nightly"
       parallel: true
       max-parallel: 10
-      upload-results: true
 
   build-snap-go-candidate:
     name: Build snap (Go candidate)
@@ -69,7 +69,6 @@ jobs:
       test-tags: "pull_request"
       artifact: ${{ needs.build-snap-go-candidate.outputs.snap-artifact }}
       parallel: true
-      # upload-results stays false so these don't enter the aggregated report.
 
   collect-results:
     name: Collect integration test results
@@ -78,10 +77,12 @@ jobs:
     needs: [test-integration]
     steps:
       - name: Check out code
+        timeout-minutes: 10
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Setup Python
+        timeout-minutes: 5
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
@@ -94,22 +95,17 @@ jobs:
           command: |
             sudo apt-get update
             sudo apt-get install -y tox
-      - name: Expose the Actions results service
-        # Only JS actions get the runtime token; downloading through the results
-        # service keeps thousands of artifact fetches off the REST rate limit.
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-        with:
-          script: |
-            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL);
-            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN);
-      - name: Download and aggregate results
+      - name: Collect integration test results
+        timeout-minutes: 10
         working-directory: ci/
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           tox -e k8s-ci -- nightly collect-results \
             --output "$GITHUB_WORKSPACE/aggregated-results.json"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - name: Upload aggregated results
+        timeout-minutes: 3
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: aggregated-results
           path: aggregated-results.json
@@ -123,10 +119,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out code
+        timeout-minutes: 10
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Setup Python
+        timeout-minutes: 5
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
@@ -140,10 +138,12 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y tox
       - name: Download integration test results
+        timeout-minutes: 3
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: aggregated-results
       - name: Aggregate and post results
+        timeout-minutes: 10
         working-directory: ci/
         shell: bash
         env:

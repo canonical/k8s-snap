@@ -78,6 +78,7 @@ jobs:
       # Testflinger uploads ./artifacts from the job whether or not the test passed.
       - name: Download Testflinger artifacts
         if: ${{ always() && steps.testflinger.outputs.id != '' }}
+        timeout-minutes: 10
         continue-on-error: true
         env:
           TESTFLINGER_CLIENT_ID: ${{ secrets.TESTFLINGER_USERNAME }}
@@ -90,6 +91,7 @@ jobs:
           rm testflinger-artifacts/artifacts.tgz
       - name: Upload Testflinger artifacts
         if: ${{ always() && steps.testflinger.outputs.id != '' }}
+        timeout-minutes: 5
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: testflinger-gpu-${{ inputs.arch }}

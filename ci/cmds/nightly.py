@@ -1,219 +1,174 @@
-#!/usr/bin/env python3
 #
 # Copyright 2026 Canonical, Ltd.
 #
-"""
-nightly-test.yaml subcommands for `k8s-ci`.
 
-Collects the result-* artifacts every nightly e2e job uploads and folds them
-into the single results file the Mattermost report is built from.
-"""
+"""Collect nightly integration test results from the GitHub Actions Jobs API."""
 
 import argparse
-import base64
-import hashlib
-import io
 import json
 import os
 import re
 import sys
 import time
-import zipfile
-from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPException
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from cmds.e2e import build_result
-
-_ARTIFACT_SERVICE = "twirp/github.actions.results.api.v1.ArtifactService"
-# e2e-tests.yaml appends a random -<uuid> to each result artifact name.
-_UUID_SUFFIX = re.compile(
-    r"-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE
-)
+# Matches "Integration (<os>, <arch>, <channel>) / <test>".
 _INTEGRATION_JOB_RE = re.compile(
     r"^Integration \(([^,]+),\s*([^,]+),\s*([^)]+)\)\s*/\s*(.+)$"
 )
 _PREPARE_ENV_JOB = "Prepare Environment"
 _IGNORED_TEST_NAMES = {_PREPARE_ENV_JOB, "run-tests", "matrix.test"}
-_PREPARE_FAILING_CONCLUSIONS = {"failure", "cancelled", "timed_out"}
-_RESULT_KEY_FIELDS = (
-    "os",
-    "arch",
-    "channel",
-    "artifact",
-    "flavor",
-    "substrate",
-    "test",
-)
-_CONCURRENCY = 10
-_ATTEMPTS = 5
-_RETRYABLE = (OSError, HTTPException, ValueError, zipfile.BadZipFile)
+# Conclusions that do not indicate a failed Prepare Environment job.
+_PREPARE_NON_FAILURE_CONCLUSIONS = {"success", "skipped", "neutral"}
+
 _RETRY_STATUSES = {429, 500, 502, 503, 504}
+_MAX_RETRY_AFTER_SECONDS = 120
+_MAX_PAGES = 100
+_JOBS_PER_PAGE = 100
 
 
-def add_nightly_cmds(parser: argparse.ArgumentParser) -> None:
-    """
-    Register nightly-test.yaml-related subcommands to the given CLI parser.
+class _GithubRedirectHandler(HTTPRedirectHandler):
+    """Refuse non-HTTPS or cross-origin redirects so Bearer tokens never leak."""
 
-    Args:
-        parser: The parent argparse.ArgumentParser to which subcommands will be added.
-    """
-    nightly_parser = parser.add_parser("nightly", help="nightly-test.yaml CI helpers.")
-    nightly_sub = nightly_parser.add_subparsers(
-        dest="nightly_command", required=True, title="nightly commands"
-    )
-
-    p = nightly_sub.add_parser(
-        "collect-results",
-        help="Download every result-* artifact of the current run and aggregate them.",
-    )
-    p.add_argument(
-        "--output",
-        "-o",
-        default="aggregated-results.json",
-        help="Output file path.",
-    )
-    p.set_defaults(func=cmd_collect_results)
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old, new = urlsplit(req.full_url), urlsplit(newurl)
+        if new.scheme != "https" or new.netloc != old.netloc:
+            raise RuntimeError(f"Refusing cross-origin GitHub API redirect: {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _require_env(name: str) -> str:
-    value = os.environ.get(name)
-    if not value:
-        sys.exit(f"{name} is not set")
-    return value
+_OPENER = build_opener(_GithubRedirectHandler)
 
 
-def _with_retries(what: str, fn, *args):
-    """Call fn, retrying transient failures with exponential backoff."""
-    for attempt in range(1, _ATTEMPTS + 1):
+def _retry_after_seconds(err: HTTPError) -> Optional[int]:
+    """Return a non-negative Retry-After delay in seconds, if present and numeric."""
+    if not err.headers:
+        return None
+    raw = err.headers.get("Retry-After")
+    if not raw:
+        return None
+    try:
+        delay = int(raw.strip())
+    except ValueError:
+        return None
+    return max(0, min(delay, _MAX_RETRY_AFTER_SECONDS))
+
+
+def _is_retryable(exc: Exception) -> Tuple[bool, Optional[int]]:
+    """Return (should_retry, optional_retry_after_seconds) for a request error."""
+    if isinstance(exc, HTTPError):
+        retry_after = _retry_after_seconds(exc)
+        if exc.code in _RETRY_STATUSES:
+            return True, retry_after
+        if exc.code == 403 and retry_after is not None:
+            return True, retry_after
+        return False, None
+    return isinstance(exc, (OSError, HTTPException, ValueError)), None
+
+
+def _with_retries(fn: Callable[[], Any], label: str, attempts: int = 5) -> Any:
+    """Call fn with exponential backoff and Retry-After support on transient failures."""
+    for attempt in range(1, attempts + 1):
         try:
-            return fn(*args)
-        except _RETRYABLE as e:
-            transient = not isinstance(e, HTTPError) or e.code in _RETRY_STATUSES
-            if not transient or attempt == _ATTEMPTS:
-                raise RuntimeError(
-                    f"Failed to {what} on attempt {attempt}/{_ATTEMPTS}: {e}"
-                ) from e
+            return fn()
+        except Exception as e:
+            retryable, retry_after = _is_retryable(e)
+            if isinstance(e, HTTPError):
+                e.close()
+            if not retryable or attempt == attempts:
+                raise RuntimeError(f"{label} failed: {e}") from e
+            wait = 2**attempt
+            if retry_after is not None:
+                wait = max(wait, retry_after)
             print(
-                f"::warning::Failed to {what} on attempt {attempt}/{_ATTEMPTS}: {e}",
-                flush=True,
+                f"::warning::{label} attempt {attempt}/{attempts} failed ({e});"
+                f" retrying in {wait}s",
+                file=sys.stderr,
             )
-            time.sleep(2**attempt)
+            time.sleep(wait)
+    raise AssertionError("unreachable")
+
+
+def _validate_https_url(url: str, label: str = "GitHub API URL") -> str:
+    """Validate that a configured GitHub URL uses HTTPS."""
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise RuntimeError(f"Refusing non-HTTPS {label}: {url!r}")
+    return url.rstrip("/")
 
 
 def _get_json(url: str, headers: Dict[str, str]) -> Any:
-    with urlopen(Request(url, headers=headers), timeout=30) as resp:  # nosec B310
+    """GET a JSON endpoint with a 30s timeout and redirect origin enforcement."""
+    req = Request(url, headers=headers)
+    with _OPENER.open(req, timeout=30) as resp:  # nosec B310
         return json.load(resp)
 
 
-def _github_headers(token: str) -> Dict[str, str]:
-    return {
+def list_run_jobs(api_url: str, repo: str, run_id: str, token: str) -> List[dict]:
+    """List latest-attempt jobs for a workflow run via the GitHub REST API."""
+    base_url = _validate_https_url(api_url)
+    headers = {
         "Accept": "application/vnd.github+json",
         "Authorization": f"Bearer {token}",
         "X-GitHub-Api-Version": "2022-11-28",
     }
-
-
-def list_run_artifacts(api_url: str, repo: str, run_id: str, token: str) -> List[dict]:
-    """
-    List every artifact of a workflow run through the paginated REST API.
-
-    actions/download-artifact stops listing at 1,000 artifacts, which silently
-    drops results from a nightly run.
-    """
-    headers = _github_headers(token)
-    artifacts: List[dict] = []
-    page = 1
-    while True:
-        url = f"{api_url}/repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100&page={page}"
-        body = _with_retries(f"list artifacts page {page}", _get_json, url, headers)
-        artifacts.extend(body["artifacts"])
-        if not body["artifacts"] or len(artifacts) >= body["total_count"]:
-            return artifacts
-        page += 1
-
-
-def list_run_jobs(api_url: str, repo: str, run_id: str, token: str) -> List[dict]:
-    """List the latest attempt of every job in a workflow run."""
-    headers = _github_headers(token)
     jobs: List[dict] = []
+    seen_ids: set = set()
     page = 1
     while True:
+        if page > _MAX_PAGES:
+            raise RuntimeError(f"Exceeded {_MAX_PAGES} job pages for run {run_id}")
         url = (
-            f"{api_url}/repos/{repo}/actions/runs/{run_id}/jobs"
-            f"?filter=latest&per_page=100&page={page}"
+            f"{base_url}/repos/{repo}/actions/runs/{run_id}/jobs"
+            f"?filter=latest&per_page={_JOBS_PER_PAGE}&page={page}"
         )
-        body = _with_retries(f"list jobs page {page}", _get_json, url, headers)
-        jobs.extend(body["jobs"])
-        if not body["jobs"] or len(jobs) >= body["total_count"]:
-            return jobs
+        body = _with_retries(
+            lambda u=url: _get_json(u, headers), f"list jobs page {page}"
+        )
+        page_jobs = body["jobs"]
+        for job in page_jobs:
+            job_id = job["id"]
+            if job_id not in seen_ids:
+                seen_ids.add(job_id)
+                jobs.append(job)
+        if not page_jobs or len(jobs) >= body["total_count"]:
+            break
         page += 1
-
-
-def latest_result_artifacts(artifacts: Iterable[dict]) -> List[dict]:
-    """Keep the newest non-expired result-* artifact per test cell across reruns."""
-    latest: Dict[str, dict] = {}
-    for artifact in artifacts:
-        if artifact.get("expired") or not artifact["name"].startswith("result-"):
-            continue
-        cell = _UUID_SUFFIX.sub("", artifact["name"])
-        prev = latest.get(cell)
-        if prev is None or artifact["id"] > prev["id"]:
-            latest[cell] = artifact
-    return list(latest.values())
-
-
-def _attempt(record: dict) -> int:
-    try:
-        return int(record.get("attempt") or 0)
-    except (TypeError, ValueError):
-        return 0
-
-
-def aggregate_results(entries: Iterable[Tuple[int, dict]]) -> List[dict]:
-    """
-    Keep one result per test, preferring the highest run attempt, then the newest artifact.
-
-    Args:
-        entries: (artifact ID, result.json record) pairs.
-    """
-    best: Dict[tuple, Tuple[Tuple[int, int], dict]] = {}
-    for artifact_id, record in entries:
-        key = tuple(record.get(field) for field in _RESULT_KEY_FIELDS)
-        rank = (_attempt(record), artifact_id)
-        if key not in best or rank > best[key][0]:
-            best[key] = (rank, record)
-    return [record for _, record in best.values()]
+    return jobs
 
 
 def _parse_integration_job(name: str) -> Optional[Tuple[str, str, str, str]]:
-    match = _INTEGRATION_JOB_RE.match(name)
-    if not match:
+    """Parse an integration workflow job name into (os, arch, channel, job_name)."""
+    m = _INTEGRATION_JOB_RE.match(name)
+    if not m:
         return None
-    os_name, arch, channel, job_label = (part.strip() for part in match.groups())
-    if not job_label:
-        return None
-    return os_name, arch, channel, job_label
+    os_name, arch, channel, job_name = (part.strip() for part in m.groups())
+    return os_name, arch, channel, job_name
 
 
-def parse_integration_job_name(name: str) -> Optional[Tuple[str, str, str, str]]:
-    """Extract (os, arch, channel, test) from an Integration run-tests job name."""
-    parsed = _parse_integration_job(name)
-    if parsed is None:
-        return None
-    _, _, _, test = parsed
-    if test in _IGNORED_TEST_NAMES or test.startswith("${{"):
-        return None
-    return parsed
+def _job_attempt(job: dict) -> int:
+    """Return a positive integer run_attempt for ordering, defaulting to 1."""
+    try:
+        return int(job.get("run_attempt") or 1)
+    except (TypeError, ValueError):
+        return 1
 
 
 def _build_job_record(
-    os_name: str, arch: str, channel: str, test: str, job: dict
+    os_name: str,
+    arch: str,
+    channel: str,
+    test: str,
+    job: dict,
+    run_url: Optional[str] = None,
 ) -> dict:
-    ctx = {
+    """Build an aggregated-results entry from a GitHub Actions job object."""
+    status = job.get("conclusion") or "failure"
+    return {
         "os": os_name,
         "arch": arch,
         "channel": channel,
@@ -221,229 +176,142 @@ def _build_job_record(
         "artifact": "",
         "substrate": "lxd",
         "flavor": "classic",
-        "runner": str(job.get("runner_name") or ""),
-        "attempt": str(job.get("run_attempt") or ""),
-        "sha": str(job.get("head_sha") or ""),
+        "runner": job.get("runner_name") or "",
+        "attempt": str(_job_attempt(job)),
+        "sha": job.get("head_sha") or "",
         "source": "",
-        "run_url": str(job.get("html_url") or ""),
+        "run_url": run_url if run_url is not None else (job.get("html_url") or ""),
         "test": test,
+        "status": status,
     }
-    status = str(job.get("conclusion") or "failure")
-    return build_result(ctx, status)
 
 
-def _job_attempt(job: dict) -> int:
-    try:
-        return int(job.get("run_attempt") or 0)
-    except (TypeError, ValueError):
-        return 0
+def _job_order(job: dict) -> Tuple[int, int]:
+    """Order duplicate job records by (run_attempt, id)."""
+    return _job_attempt(job), int(job.get("id") or 0)
 
 
-def _reconcile_test_jobs(reconciled: List[dict], completed_jobs: List[dict]) -> None:
-    index_by_key: Dict[Tuple[Any, Any, Any, Any], int] = {}
-    for idx, r in enumerate(reconciled):
-        key = (r.get("os"), r.get("arch"), r.get("channel"), r.get("test"))
-        prev = index_by_key.get(key)
-        if prev is None or _attempt(r) >= _attempt(reconciled[prev]):
-            index_by_key[key] = idx
-
-    for job in completed_jobs:
-        if job.get("conclusion") == "skipped":
-            continue
-        parsed = parse_integration_job_name(str(job.get("name") or ""))
-        if parsed is None:
-            continue
-        job_attempt = _job_attempt(job)
-        existing_idx = index_by_key.get(parsed)
-        if existing_idx is not None:
-            if (_attempt(reconciled[existing_idx]) or 1) >= job_attempt:
-                continue
-            reconciled[existing_idx] = _build_job_record(*parsed, job)
-            continue
-        index_by_key[parsed] = len(reconciled)
-        reconciled.append(_build_job_record(*parsed, job))
-
-
-def _reconcile_prepare_jobs(
-    reconciled: List[dict], completed_jobs: List[dict]
+def collect_job_results(
+    jobs: Iterable[dict], run_url: Optional[str] = None
 ) -> List[dict]:
-    cell_attempts: Dict[Tuple[Any, Any, Any], int] = {}
-    for r in reconciled:
-        cell = (r.get("os"), r.get("arch"), r.get("channel"))
-        cell_attempts[cell] = max(cell_attempts.get(cell, 0), _attempt(r) or 1)
+    """Build aggregated nightly test results from GitHub Actions job objects.
 
-    stale_cells: Dict[Tuple[Any, Any, Any], int] = {}
-    added: List[dict] = []
-    for job in completed_jobs:
-        parsed = _parse_integration_job(str(job.get("name") or ""))
-        if parsed is None:
+    Collects completed, non-skipped integration test jobs and surfaces failed
+    Prepare Environment jobs when a cell has no test results from the same or
+    later run attempt.
+    """
+    test_jobs: Dict[Tuple[str, str, str, str], dict] = {}
+    prepare_jobs: Dict[Tuple[str, str, str], dict] = {}
+
+    for job in jobs:
+        if job.get("status") != "completed":
             continue
-        os_name, arch, channel, job_label = parsed
-        conclusion = str(job.get("conclusion") or "")
-        job_attempt = max(_job_attempt(job), 1)
-        cell = (os_name, arch, channel)
-        if (
-            job_label != _PREPARE_ENV_JOB
-            or conclusion not in _PREPARE_FAILING_CONCLUSIONS
-            or cell_attempts.get(cell, 0) >= job_attempt
+        parsed = _parse_integration_job(job.get("name", ""))
+        if not parsed:
+            continue
+        os_name, arch, channel, job_name = parsed
+        conclusion = job.get("conclusion")
+
+        if job_name == _PREPARE_ENV_JOB:
+            cell = (os_name, arch, channel)
+            if cell not in prepare_jobs or _job_order(job) > _job_order(
+                prepare_jobs[cell]
+            ):
+                prepare_jobs[cell] = job
+            continue
+
+        if conclusion == "skipped":
+            continue
+        if job_name in _IGNORED_TEST_NAMES or "${{" in job_name:
+            continue
+
+        key = (os_name, arch, channel, job_name)
+        if key not in test_jobs or _job_order(job) > _job_order(test_jobs[key]):
+            test_jobs[key] = job
+
+    records: List[dict] = []
+    # Track cells whose latest Prepare Environment failed and supersedes older tests.
+    failed_prepare_cells: Dict[Tuple[str, str, str], dict] = {}
+    for cell, prep_job in prepare_jobs.items():
+        if prep_job.get("conclusion") in _PREPARE_NON_FAILURE_CONCLUSIONS:
+            continue
+        prep_attempt = _job_attempt(prep_job)
+        cell_test_jobs = [job for key, job in test_jobs.items() if key[:3] == cell]
+        if not cell_test_jobs or all(
+            _job_attempt(job) < prep_attempt for job in cell_test_jobs
         ):
+            failed_prepare_cells[cell] = prep_job
+
+    for key, job in test_jobs.items():
+        if key[:3] in failed_prepare_cells:
             continue
-        if cell in cell_attempts:
-            stale_cells[cell] = job_attempt
-        cell_attempts[cell] = job_attempt
-        added.append(_build_job_record(os_name, arch, channel, _PREPARE_ENV_JOB, job))
+        os_name, arch, channel, test = key
+        records.append(_build_job_record(os_name, arch, channel, test, job, run_url))
 
-    if stale_cells:
-        reconciled = [
-            r
-            for r in reconciled
-            if (_attempt(r) or 1)
-            >= stale_cells.get((r.get("os"), r.get("arch"), r.get("channel")), 0)
-        ]
-    reconciled.extend(added)
-    return reconciled
-
-
-def reconcile_job_results(records: Iterable[dict], jobs: Iterable[dict]) -> List[dict]:
-    """Synthesize result records for completed Integration jobs missing an artifact."""
-    reconciled = list(records)
-    completed_jobs = [job for job in jobs if job.get("status") == "completed"]
-    _reconcile_test_jobs(reconciled, completed_jobs)
-    return _reconcile_prepare_jobs(reconciled, completed_jobs)
-
-
-def backend_ids(runtime_token: str) -> Tuple[str, str]:
-    """Return the workflow run and job backend IDs from the runtime token's scopes."""
-    payload = runtime_token.split(".")[1]
-    claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
-    for scope in claims.get("scp", "").split():
-        parts = scope.split(":")
-        if parts[0] == "Actions.Results" and len(parts) == 3:
-            return parts[1], parts[2]
-    raise ValueError("ACTIONS_RUNTIME_TOKEN has no Actions.Results scope")
-
-
-def _proto_field(message: dict, name: str) -> Any:
-    """Read a protobuf JSON field, sent either by its proto name or in lowerCamelCase."""
-    if name in message:
-        return message[name]
-    first, *rest = name.split("_")
-    return message[first + "".join(part.capitalize() for part in rest)]
-
-
-class ResultsServiceClient:
-    """
-    Downloads artifacts through the Actions results service, as @actions/artifact does.
-
-    It authenticates with the job's runtime token instead of GITHUB_TOKEN, so
-    thousands of downloads don't eat into the REST API rate limit.
-    """
-
-    def __init__(self, results_url: str, runtime_token: str):
-        parts = urlsplit(results_url)
-        self._base_url = f"{parts.scheme}://{parts.netloc}"
-        self._token = runtime_token
-        self._run_backend_id, self._job_backend_id = backend_ids(runtime_token)
-
-    def _call(self, method: str, body: dict) -> dict:
-        req = Request(
-            f"{self._base_url}/{_ARTIFACT_SERVICE}/{method}",
-            data=json.dumps(body).encode("utf-8"),
-            headers={
-                "Authorization": f"Bearer {self._token}",
-                "Content-Type": "application/json",
-            },
-            method="POST",
+    for (os_name, arch, channel), prep_job in failed_prepare_cells.items():
+        records.append(
+            _build_job_record(
+                os_name, arch, channel, _PREPARE_ENV_JOB, prep_job, run_url
+            )
         )
-        with urlopen(req, timeout=30) as resp:  # nosec B310
-            return json.load(resp)
 
-    def download(self, artifact_id: int) -> bytes:
-        """Return the zip archive of an artifact of the current run."""
-        listed = self._call(
-            "ListArtifacts",
-            {
-                "workflow_run_backend_id": self._run_backend_id,
-                "workflow_job_run_backend_id": self._job_backend_id,
-                "id_filter": str(artifact_id),
-            },
-        ).get("artifacts")
-        if not listed:
-            raise ValueError("artifact not found in the results service")
-        artifact = listed[0]
-        signed = self._call(
-            "GetSignedArtifactURL",
-            {
-                "workflow_run_backend_id": _proto_field(
-                    artifact, "workflow_run_backend_id"
-                ),
-                "workflow_job_run_backend_id": _proto_field(
-                    artifact, "workflow_job_run_backend_id"
-                ),
-                "name": artifact["name"],
-            },
-        )
-        signed_url = _proto_field(signed, "signed_url")
-        with urlopen(signed_url, timeout=60) as resp:  # nosec B310
-            return resp.read()
+    return records
 
 
-def fetch_result(client: ResultsServiceClient, artifact: dict) -> dict:
-    """Download a result-* artifact and return its parsed result.json."""
-    data = client.download(artifact["id"])
-    digest = artifact.get("digest")
-    if digest and digest != f"sha256:{hashlib.sha256(data).hexdigest()}":
-        raise ValueError("digest validation failed")
-    with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        if "result.json" not in archive.namelist():
-            raise ValueError("missing result.json")
-        return json.loads(archive.read("result.json"))
+def _require_env(name: str) -> str:
+    value = os.environ.get(name)
+    if not value:
+        print(f"Error: {name} is not set", file=sys.stderr)
+        sys.exit(2)
+    return value
 
 
 def cmd_collect_results(args: argparse.Namespace) -> int:
-    """Aggregate the result.json of every result-* artifact of the current run."""
-    api_url = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+    api_url = os.environ.get("GITHUB_API_URL") or "https://api.github.com"
+    raw_server_url = os.environ.get("GITHUB_SERVER_URL") or "https://github.com"
     repo = _require_env("GITHUB_REPOSITORY")
     run_id = _require_env("GITHUB_RUN_ID")
     token = _require_env("GITHUB_TOKEN")
-    client = ResultsServiceClient(
-        _require_env("ACTIONS_RESULTS_URL"), _require_env("ACTIONS_RUNTIME_TOKEN")
-    )
+    run_attempt = os.environ.get("GITHUB_RUN_ATTEMPT")
 
     try:
-        artifacts = list_run_artifacts(api_url, repo, run_id, token)
-        targets = latest_result_artifacts(artifacts)
-        print(
-            f"Found {len(targets)} deduplicated result-* artifacts "
-            f"(from {len(artifacts)} total run artifacts)",
-            flush=True,
-        )
-
-        def fetch(artifact: dict) -> Tuple[int, dict]:
-            what = f"download artifact {artifact['name']} (ID {artifact['id']})"
-            return artifact["id"], _with_retries(what, fetch_result, client, artifact)
-
-        with ThreadPoolExecutor(max_workers=_CONCURRENCY) as pool:
-            try:
-                entries = list(pool.map(fetch, targets))
-            except Exception:
-                pool.shutdown(cancel_futures=True)
-                raise
+        server_url = _validate_https_url(raw_server_url, label="GitHub server URL")
+        run_url = f"{server_url}/{repo}/actions/runs/{run_id}"
+        if run_attempt:
+            run_url = f"{run_url}/attempts/{run_attempt}"
         jobs = list_run_jobs(api_url, repo, run_id, token)
-    except RuntimeError as e:
-        print(f"::error::{e}", file=sys.stderr)
+    except (RuntimeError, KeyError) as e:
+        print(f"::error::Failed to list workflow run jobs: {e}", file=sys.stderr)
         return 1
 
-    aggregated = aggregate_results(entries)
-    existing_ids = {id(r) for r in aggregated}
-    reconciled = reconcile_job_results(aggregated, jobs)
-    synthesized = sum(1 for r in reconciled if id(r) not in existing_ids)
-    if synthesized:
+    records = collect_job_results(jobs, run_url=run_url)
+    if not records:
         print(
-            f"::warning::Synthesized {synthesized} result record(s) for jobs without result artifacts",
-            flush=True,
+            "::warning::No completed integration jobs found for this run",
+            file=sys.stderr,
         )
-    with open(args.output, "w", encoding="utf-8") as fh:
-        json.dump(reconciled, fh)
-    print(f"Wrote {len(reconciled)} results to {args.output}")
+
+    out_dir = os.path.dirname(args.output)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+    with open(args.output, "w", encoding="utf-8") as f:
+        json.dump(records, f, indent=2)
+
+    print(f"Collected {len(records)} result(s) from {len(jobs)} job(s)")
     return 0
+
+
+def add_nightly_cmds(subparsers: argparse._SubParsersAction) -> None:
+    nightly = subparsers.add_parser("nightly", help="Nightly CI utilities")
+    nightly_sub = nightly.add_subparsers(dest="nightly_cmd", required=True)
+
+    collect = nightly_sub.add_parser(
+        "collect-results",
+        help="Collect integration test results for a workflow run from the Jobs API",
+    )
+    collect.add_argument(
+        "--output",
+        required=True,
+        help="Path to write the aggregated results JSON array",
+    )
+    collect.set_defaults(func=cmd_collect_results)

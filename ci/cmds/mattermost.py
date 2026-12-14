@@ -303,7 +303,7 @@ def _build_summary_payload(
     failed = total - successes - skipped - cancelled
     non_passing = failed + cancelled
     pass_pct = (successes / total * 100) if total else 0.0
-    emoji = ":white_check_mark:" if non_passing == 0 else ":x:"
+    emoji = ":white_check_mark:" if total > 0 and non_passing == 0 else ":x:"
     title = f"{emoji} {title}"
 
     parts = [f"{successes}/{total} passed ({pass_pct:.0f}%)"]
@@ -314,7 +314,7 @@ def _build_summary_payload(
     parts.append(f"Skipped: {skipped}")
     text = " · ".join(parts)
 
-    run_link = _determine_run_link(entries[0]) if entries else None
+    run_link = _determine_run_link(entries[0] if entries else {})
     if run_link:
         text = f"{text} — [View Run]({run_link})"
 
@@ -327,7 +327,9 @@ def _build_summary_payload(
 
 
 def _determine_color(entries: List[Dict[str, Any]]) -> str:
-    """Return 'good' when all entries passed or skipped, else 'danger'."""
+    """Return 'good' when entries exist and all passed or skipped, else 'danger'."""
+    if not entries:
+        return "danger"
     for e in entries:
         if _entry_status(e) not in _NON_FAILING_STATUSES:
             return "danger"
