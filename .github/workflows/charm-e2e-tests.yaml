@@ -130,28 +130,33 @@ jobs:
           sudo snap install juju --channel=3/stable --classic
           sudo snap install juju-crashdump --classic
       - name: Download charms ${{ inputs.charm-channel }} ${{ inputs.arch }}
+        uses: ./.github/actions/retry-command
         env:
           INPUT_ARCH: ${{ inputs.arch }}
           INPUT_CHARM_CHANNEL: ${{ inputs.charm-channel }}
-        run: |
-          # The operator tests expect the charm file name to have the
-          # ${charmName}_ prefix and include the arch and ubuntu base.
-          # https://github.com/canonical/k8s-operator/blob/eba756ddc723e9aa5242c7804712807495356c6f/tests/integration/helpers.py#L334-L342
-          # The charm base (ubuntu@24.04) must match `series: noble` in
-          # k8s-operator's test-smoke.yaml bundle; otherwise bundle.py ignores
-          # the downloaded charm file and falls back to `charmcraft pack`.
-          arch="$INPUT_ARCH"
-          k8sCharmFile="${GITHUB_WORKSPACE}/k8s_ubuntu-24.04-${arch}.charm"
-          k8sWorkerCharmFile="${GITHUB_WORKSPACE}/k8s-worker_ubuntu-24.04-${arch}.charm"
-          rm -f "$k8sCharmFile" "$k8sWorkerCharmFile"
-          juju download k8s \
-            --channel "$INPUT_CHARM_CHANNEL" \
-            --filepath "$k8sCharmFile" \
-            --base ubuntu@24.04
-          juju download k8s-worker \
-            --channel "$INPUT_CHARM_CHANNEL" \
-            --filepath "$k8sWorkerCharmFile" \
-            --base ubuntu@24.04
+        with:
+          timeout_minutes: 5
+          max_attempts: 5
+          retry_wait_seconds: 10
+          command: |
+            # The operator tests expect the charm file name to have the
+            # ${charmName}_ prefix and include the arch and ubuntu base.
+            # https://github.com/canonical/k8s-operator/blob/eba756ddc723e9aa5242c7804712807495356c6f/tests/integration/helpers.py#L334-L342
+            # The charm base (ubuntu@24.04) must match `series: noble` in
+            # k8s-operator's test-smoke.yaml bundle; otherwise bundle.py ignores
+            # the downloaded charm file and falls back to `charmcraft pack`.
+            arch="$INPUT_ARCH"
+            k8sCharmFile="${GITHUB_WORKSPACE}/k8s_ubuntu-24.04-${arch}.charm"
+            k8sWorkerCharmFile="${GITHUB_WORKSPACE}/k8s-worker_ubuntu-24.04-${arch}.charm"
+            rm -f "$k8sCharmFile" "$k8sWorkerCharmFile"
+            juju download k8s \
+              --channel "$INPUT_CHARM_CHANNEL" \
+              --filepath "$k8sCharmFile" \
+              --base ubuntu@24.04
+            juju download k8s-worker \
+              --channel "$INPUT_CHARM_CHANNEL" \
+              --filepath "$k8sWorkerCharmFile" \
+              --base ubuntu@24.04
       - name: Check system resources
         run: |
           # checking memory and cpu info to help debug CI failures
