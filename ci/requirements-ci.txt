@@ -229,9 +229,9 @@ distlib==0.4.5 \
     --hash=sha256:0e40821787eb8831fad1a5a240bc1492f4b206dac47b2f6307576109a6539020 \
     --hash=sha256:5ecb9de421959c555a9c322614685c4584c5875030047663ae54042ffca80a61
     # via virtualenv
-filelock==4.5.2 \
-    --hash=sha256:746171db62cdb82528ce0e20ba18bbc50b221cd46b65b124c78acca04fdae391 \
-    --hash=sha256:bd250d511fb69a67f480ede4ba2a92a88cfbf880157d4dd581bb116e5d79ff70
+filelock==4.5.3 \
+    --hash=sha256:06886998a31a109eba424856c325ba935bc3a3d4c78e902b64a0179780f33ea9 \
+    --hash=sha256:d61a1ef06e7eb38e07eff592fc365bbb57e1811fc3f916cd571518a1f2743f60
     # via
     #   python-discovery
     #   tox
