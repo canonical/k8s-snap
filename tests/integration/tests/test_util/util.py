@@ -98,7 +98,32 @@ def run(command: list, **kwargs) -> subprocess.CompletedProcess:
     logged_kwargs = kwargs if not sensitive_kwargs else "<sanitized>"
 
     LOG.debug("Execute command %s (kwargs=%s)", logged_command, logged_kwargs)
-    return subprocess.run(command, **kwargs)
+    try:
+        return subprocess.run(command, **kwargs)
+    except subprocess.CalledProcessError as e:
+        _log_failed_output(e, hide_output=sensitive_kwargs)
+        raise
+
+
+def _log_failed_output(e: subprocess.CalledProcessError, hide_output: bool) -> None:
+    """Log a failed command's exit code and captured output, once.
+
+    A caller that captured the output and lets the exception propagate would
+    otherwise leave the log saying which command failed but never why.
+    Output that was not captured already went to the terminal. Output of a
+    command marked sensitive stays hidden: it may echo the secret.
+    """
+    if getattr(e, "_k8s_output_logged", False):
+        return
+    e._k8s_output_logged = True  # type: ignore[attr-defined]
+    LOG.warning(f"  rc={e.returncode}")
+    if e.stdout is None and e.stderr is None:
+        return
+    if hide_output:
+        LOG.warning("  output hidden: sensitive command")
+        return
+    LOG.warning(f"  stdout={_truncate_output(_decode_output(e.stdout))}")
+    LOG.warning(f"  stderr={_truncate_output(_decode_output(e.stderr))}")
 
 
 def _decode_output(stream: Union[bytes, str, None]) -> str:
@@ -172,12 +197,7 @@ class Retriable:
                 LOG.warning(f"  stderr={stderr}")
             raise
         except subprocess.CalledProcessError as e:
-            stdout = _truncate_output(_decode_output(e.stdout))
-            stderr = _truncate_output(_decode_output(e.stderr))
-
-            LOG.warning(f"  rc={e.returncode}")
-            LOG.warning(f"  stdout={stdout}")
-            LOG.warning(f"  stderr={stderr}")
+            _log_failed_output(e, hide_output=False)
             raise
         if self._condition and not self._condition(resp):
             raise _ConditionNotMetError(
