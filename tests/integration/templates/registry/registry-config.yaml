@@ -16,7 +16,3 @@ health:
     enabled: true
     interval: 10s
     threshold: 3
-proxy:
-  remoteurl: $REMOTE
-  username: $USERNAME
-  password: $PASSWORD
