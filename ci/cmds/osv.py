@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Self
+from typing import Any
 from urllib.parse import quote, urlparse
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -276,7 +276,7 @@ class OsvClient:
             self._conn.close()
             self._conn = None
 
-    def __enter__(self) -> Self:
+    def __enter__(self) -> OsvClient:
         return self
 
     def __exit__(self, *_exc: object) -> None:
