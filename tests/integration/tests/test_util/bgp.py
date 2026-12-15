@@ -30,6 +30,14 @@ NODE_ASN = 65000
 ROUTER_ASN = 65001
 BFD_PORT = 3784
 
+# RFC 5737 TEST-NET-1: used by tests that only assert on CRs, never dial the
+# allocated IP.
+DEFAULT_LB_CIDR = "192.0.2.0/24"
+# Self-hosted FIPS runners run aproxy, which transparently intercepts traffic
+# to non-RFC1918 ranges; tests that actually reach the allocated LoadBalancer
+# IP need a private range instead.
+REACHABLE_LB_CIDR = "192.168.100.0/24"
+
 
 def load_annotations(name: str, **substitutes: str) -> str:
     """Read a BGP template's annotations, filling in its $ placeholders."""
@@ -42,7 +50,7 @@ def bfd_profiles(annotations: str) -> Dict[str, Dict[str, Any]]:
     return {p.pop("name"): p for p in profiles}
 
 
-def set_bgp(instance: harness.Instance, annotations: str):
+def set_bgp(instance: harness.Instance, annotations: str, cidr: str = DEFAULT_LB_CIDR):
     """Enable BGP mode on the load balancer with the given annotations."""
     instance.exec(
         [
@@ -50,7 +58,7 @@ def set_bgp(instance: harness.Instance, annotations: str):
             "set",
             "load-balancer.bgp-mode=true",
             f"load-balancer.bgp-local-asn={NODE_ASN}",
-            "load-balancer.cidrs=192.0.2.0/24",
+            f"load-balancer.cidrs={cidr}",
             f"annotations={annotations}",
         ]
     )
