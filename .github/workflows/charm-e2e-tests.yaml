@@ -30,7 +30,7 @@ on:
 jobs:
   check-charm-channel:
     name: Check if charm channel is available
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       channel-available: ${{ steps.check-channel.outputs.channel-available }}
     steps:
@@ -38,13 +38,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Setup Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: '3.12'
       - name: Setup Astral UV
+        timeout-minutes: 5
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Install tox with UV
+        timeout-minutes: 5
         run: uv tool install tox --with tox-uv
       - name: Check charm channel availability
         id: check-channel
@@ -72,10 +70,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Setup Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: '3.10'
       - name: Download k8s-snap
         id: download-snap
         uses: $/.github/actions/download-k8s-snap
@@ -117,8 +111,6 @@ jobs:
         run: |
           # Disable lxdbr0 IPv6 before bootstrap because runner hosts lack IPv6 egress.
           lxc network set lxdbr0 ipv6.address none
-      - name: Install virtualenv
-        run: sudo apt install -y python3.10-venv
       - name: Generate snap tarball
         env:
           SNAP_PATH: ${{ steps.download-snap.outputs.snap-path }}
@@ -127,10 +119,10 @@ jobs:
           mv "$SNAP_PATH" snap_installation/k8s.snap
           tar cvzf snap_installation.tar.gz -C snap_installation/ .
       - name: Setup Astral UV
+        timeout-minutes: 5
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          python-version: ${{ env.python-version }}
       - name: Install tox with UV
+        timeout-minutes: 5
         run: uv tool install tox --with tox-uv
       - name: Install charmcraft, juju, juju-crashdump
         uses: $/.github/actions/retry-command
