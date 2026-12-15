@@ -29,7 +29,8 @@ jobs:
     uses: $/.github/workflows/build-snap.yaml
     strategy:
       matrix:
-        patch: ["", "strict"]
+        # autoupdate/*strict branches already carry the strict snapcraft.yaml.
+        patch: ${{ endsWith(github.ref_name, 'strict') && fromJson('[""]') || fromJson('["", "strict"]') }}
         arch: ["amd64", "arm64"]
     with:
       flavor: ${{ matrix.patch }}
@@ -250,6 +251,8 @@ jobs:
       matrix:
         arch: [amd64, arm64]
     needs: [build-snap, get-e2e-tags, python-lint]
+    # Strict pods need canonical/snapd#18101; the Ubuntu Core workflow tests strict with it.
+    if: ${{ !endsWith(github.ref_name, 'strict') }}
     uses: $/.github/workflows/e2e-tests.yaml
     with:
       arch: ${{ matrix.arch }}
@@ -320,6 +323,7 @@ jobs:
         arch: [amd64]
       fail-fast: false
     needs: [build-snap, python-lint, get-charm-channel]
+    if: ${{ !endsWith(github.ref_name, 'strict') }}
     uses: $/.github/workflows/charm-e2e-tests.yaml
     secrets:
       CHARMCRAFT_AUTH: ${{ secrets.CHARMCRAFT_AUTH }}
