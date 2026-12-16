@@ -64,5 +64,6 @@ in `k8s_ai_agent_toolkit.triage.skills` appends each named skill to the prompt.
 
 ## Snap Channels
 
-Channel format: `{major}.{minor}-{flavor}/{risk}`, e.g. `1.37-classic/stable`.
+Channel format: `{major}.{minor}-{flavor}/{risk}`, e.g. `1.37-classic/stable`. Strict builds go to the hidden
+branch `{major}.{minor}-classic/edge/strict` (`latest/edge/strict` from `main`).
 Flavors: `classic` (default), `strict`. Risk levels (ascending): `stable`, `candidate`, `beta`, `edge`.
