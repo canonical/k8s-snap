@@ -109,34 +109,34 @@ function collect_sbom {
 }
 
 function collect_system_info {
-  mkdir -p $INSPECT_DUMP/sys
+  mkdir -p "$INSPECT_DUMP"/sys
   log_info "Copy processes list to the final report tarball"
-  ps -ef > $INSPECT_DUMP/sys/ps
+  ps -ef > "$INSPECT_DUMP"/sys/ps
 
   log_info "Copy disk usage information to the final report tarball"
-  df -h | grep "^/" &> $INSPECT_DUMP/sys/disk_usage
+  df -h | grep "^/" &> "$INSPECT_DUMP"/sys/disk_usage
 
   log_info "Copy /proc/mounts to the final report tarball"
-  cp /proc/mounts $INSPECT_DUMP/sys/proc-mounts
+  cp /proc/mounts "$INSPECT_DUMP"/sys/proc-mounts
 
   log_info "Copy memory usage information to the final report tarball"
-  free -m > $INSPECT_DUMP/sys/memory_usage
+  free -m > "$INSPECT_DUMP"/sys/memory_usage
 
   log_info "Copy swap information to the final report tarball"
   if [ -r /proc/swaps ]; then
     cp --no-preserve=mode,ownership /proc/swaps "$INSPECT_DUMP/sys/swap"
   fi
   log_info "Copy node uptime to the final report tarball"
-  uptime > $INSPECT_DUMP/sys/uptime
+  uptime > "$INSPECT_DUMP"/sys/uptime
 
   log_info "Copy /etc/os-release to the final report tarball"
-  cp /etc/os-release $INSPECT_DUMP/sys/etc-os-release
+  cp /etc/os-release "$INSPECT_DUMP"/sys/etc-os-release
 
   log_info "Copy loaded kernel modules to the final report tarball"
-  lsmod > $INSPECT_DUMP/sys/loaded_kernel_modules
+  lsmod > "$INSPECT_DUMP"/sys/loaded_kernel_modules
 
   log_info "Copy dmesg entries"
-  dmesg -H > $INSPECT_DUMP/sys/dmesg
+  dmesg -H > "$INSPECT_DUMP"/sys/dmesg
 }
 
 function collect_k8s_diagnostics {
@@ -147,7 +147,7 @@ function collect_k8s_diagnostics {
   snap version &>"$INSPECT_DUMP/snap-version.log"
   snap list k8s &>"$INSPECT_DUMP/snap-list-k8s.log"
   snap services k8s &>"$INSPECT_DUMP/snap-services-k8s.log"
-  snap logs k8s -n $NUM_SNAP_LOG_ENTRIES &>"$INSPECT_DUMP/snap-logs-k8s.log"
+  snap logs k8s -n "$NUM_SNAP_LOG_ENTRIES" &>"$INSPECT_DUMP/snap-logs-k8s.log"
 
   log_info "Copy k8s diagnostics to the final report tarball"
   run_with_timeout "k8s kubectl version &>$INSPECT_DUMP/k8s-version.log"
@@ -186,7 +186,8 @@ function collect_service_diagnostics {
 }
 
 function collect_registry_mirror_logs {
-  local mirror_units=`systemctl list-unit-files --state=enabled | grep "registry-" | awk '{print $1}'`
+  local mirror_units
+  mirror_units=$(systemctl list-unit-files --state=enabled | grep "registry-" | awk '{print $1}')
   if [ -n "$mirror_units" ]; then
     mkdir -p "$INSPECT_DUMP/mirrors"
 
@@ -198,10 +199,11 @@ function collect_registry_mirror_logs {
 
 function collect_core_dumps {
   mkdir -p "$INSPECT_DUMP/core_dumps"
-  if [[ -d $CORE_DUMP_DIR && ! -z $(ls -A $CORE_DUMP_DIR) ]]; then
-    local dump_dir_size=$(du -sh $CORE_DUMP_DIR)
+  if [[ -d $CORE_DUMP_DIR && ! -z $(ls -A "$CORE_DUMP_DIR") ]]; then
+    local dump_dir_size
+    dump_dir_size=$(du -sh "$CORE_DUMP_DIR")
     log_info "Collecting core dumps from $CORE_DUMP_DIR. Size: $dump_dir_size"
-    cp $CORE_DUMP_DIR/* "$INSPECT_DUMP/core_dumps/"
+    cp "$CORE_DUMP_DIR"/* "$INSPECT_DUMP/core_dumps/"
   else
     log_info "Core dump directory empty or missing, skipping..."
   fi
@@ -249,6 +251,7 @@ function collect_cilium_diagnostics {
   fi
 
   local cilium_pod
+  # shellcheck disable=SC2016 # $1 expands in the bash -c invoked by run_with_timeout.
   cilium_pod=$(run_with_timeout 'k8s kubectl get pod -n kube-system -l k8s-app=cilium --field-selector "spec.nodeName=$1" -o "jsonpath={.items[0].metadata.name}" 2>/dev/null' _ "$node_name")
 
   if [ -z "$cilium_pod" ]; then

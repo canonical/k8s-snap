@@ -5,6 +5,7 @@ mkdir -p "${INSTALL}"
 
 export KUBE_GIT_VERSION_FILE="${PWD}/.version.sh"
 
+# shellcheck disable=SC2043 # single-element loop matches the symlink loop below.
 for app in kubernetes; do
   export GOTOOLCHAIN=local
 	# Only needed for Go < 1.27

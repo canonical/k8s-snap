@@ -2,7 +2,7 @@
 
 set -ex
 
-DIR=`realpath $(dirname "${0}")`
+DIR=$(realpath "$(dirname "${0}")")
 PRIME_DIRECTORY="${CRAFT_PRIME:-${DIR}/../../.prime}"
 
 BASE="${1}"
@@ -20,13 +20,13 @@ echo "Patching ELF file: $BIN with LIEF"
 pip3 install --require-hashes -r "$DIR/requirements.txt"
 
 if [ "$ARCH_TRIPLET" = "x86_64-linux-gnu" ]; then
-    python3 $DIR/patchelf.py "$BIN" \
-        --set-rpath /snap/$BASE/current/lib/x86_64-linux-gnu/ \
-        --set-interpreter /snap/$BASE/current/lib64/ld-linux-x86-64.so.2
+    python3 "$DIR/patchelf.py" "$BIN" \
+        --set-rpath "/snap/$BASE/current/lib/x86_64-linux-gnu/" \
+        --set-interpreter "/snap/$BASE/current/lib64/ld-linux-x86-64.so.2"
 elif [ "$ARCH_TRIPLET" = "aarch64-linux-gnu" ]; then
-    python3 $DIR/patchelf.py "$BIN" \
-        --set-rpath /snap/$BASE/current/lib/aarch64-linux-gnu/ \
-        --set-interpreter /snap/$BASE/current/lib/ld-linux-aarch64.so.1
+    python3 "$DIR/patchelf.py" "$BIN" \
+        --set-rpath "/snap/$BASE/current/lib/aarch64-linux-gnu/" \
+        --set-interpreter "/snap/$BASE/current/lib/ld-linux-aarch64.so.1"
 else
     echo "Unsupported Architecture: $ARCH_TRIPLET"
     exit 1
