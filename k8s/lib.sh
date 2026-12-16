@@ -356,7 +356,9 @@ k8s::common::execute() {
   k8s::common::validate_env "${all_env_vars[@]}"
 
   set -e
-  ulimit -c unlimited 2>/dev/null || true
+  if ! k8s::common::is_strict; then
+    ulimit -c unlimited 2>/dev/null || true
+  fi
   export GOTRACEBACK="crash"
 
   declare -a cmd=("${SNAP}/bin/${service_name}" "${args[@]}")

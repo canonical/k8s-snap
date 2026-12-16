@@ -139,7 +139,7 @@ fi
 COMMIT_SHA="$(git -C "$SRCDIR" rev-parse --short=7 HEAD)"
 BASE_VER="$(head -n1 "$SRCDIR/packaging/ubuntu-16.04/changelog" | sed -E 's/^[^(]*\(([^)]+)\).*/\1/')"
 [[ -n "$BASE_VER" ]] || die "failed to read base version from packaging/ubuntu-16.04/changelog"
-NEW_VER="${BASE_VER}+git.${COMMIT_SHA}"
+NEW_VER="${BASE_VER}+zpatched.${COMMIT_SHA}"
 
 log "Generating version files (${NEW_VER}) and compiling cmd/snapd..."
 (

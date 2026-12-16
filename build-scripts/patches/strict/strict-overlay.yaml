@@ -37,6 +37,8 @@ plugs:
     flavor: kubeproxy
   cilium-cleanup:
     interface: system-files
+    read:
+      - /sys/fs/bpf
     write:
       - /run/cilium
       - /sys/fs/bpf/cilium
@@ -55,7 +57,6 @@ apps:
       - firewall-control
       - home-read-all
       - kernel-module-observe
-      - kubernetes-support
       - log-observe
       - mount-observe
       - network
@@ -66,9 +67,6 @@ apps:
     plugs:
       - cilium-module-load
       - docker-privileged
-      - firewall-control
-      - network
-      - network-bind
       - network-control
   etcd:
     plugs:
@@ -80,6 +78,7 @@ apps:
       - cilium-cleanup
       - firewall-control
       - k8s-kubelet
+      - kernel-module-observe
       - mount-observe
       - network
       - network-bind
@@ -94,7 +93,6 @@ apps:
       - network
       - network-bind
       - network-observe
-      - process-control
       - system-observe
   kube-apiserver:
     plugs:
@@ -129,6 +127,7 @@ hooks:
       - cilium-cleanup
       - firewall-control
       - k8s-kubelet
+      - kernel-module-observe
       - mount-observe
       - network-control
       - network-observe
