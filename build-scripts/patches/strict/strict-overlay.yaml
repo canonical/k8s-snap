@@ -29,17 +29,14 @@ plugs:
   docker-privileged:
     interface: docker-support
     privileged-containers: true
+  k8s-kubelet:
+    interface: kubernetes-support
+    flavor: kubelet
   k8s-kubeproxy:
     interface: kubernetes-support
     flavor: kubeproxy
-  cilium-delete-queue-lock:
-    interface: system-files
-    write:
-      - /run/cilium/deleteQueue/lockfile
   cilium-cleanup:
     interface: system-files
-    read:
-      - /sys/fs/bpf
     write:
       - /run/cilium
       - /sys/fs/bpf/cilium
@@ -67,11 +64,9 @@ apps:
       - system-observe
   containerd:
     plugs:
-      - cilium-delete-queue-lock
       - cilium-module-load
       - docker-privileged
       - firewall-control
-      - kubernetes-support
       - network
       - network-bind
       - network-control
@@ -84,8 +79,7 @@ apps:
       - block-devices
       - cilium-cleanup
       - firewall-control
-      - kernel-module-observe
-      - kubernetes-support
+      - k8s-kubelet
       - mount-observe
       - network
       - network-bind
@@ -97,7 +91,6 @@ apps:
     plugs:
       - docker-privileged
       - firewall-control
-      - kubernetes-support
       - network
       - network-bind
       - network-observe
@@ -107,14 +100,10 @@ apps:
     plugs:
       - network
       - network-bind
-      - network-observe
-      - system-observe
   kube-controller-manager:
     plugs:
       - network
       - network-bind
-      - network-observe
-      - system-observe
   kube-proxy:
     plugs:
       - firewall-control
@@ -124,13 +113,10 @@ apps:
       - network-bind
       - network-control
       - network-observe
-      - system-observe
   kube-scheduler:
     plugs:
       - network
       - network-bind
-      - network-observe
-      - system-observe
   k8s-apiserver-proxy:
     plugs:
       - network
@@ -142,10 +128,8 @@ hooks:
       - block-devices
       - cilium-cleanup
       - firewall-control
-      - kernel-module-observe
-      - kubernetes-support
+      - k8s-kubelet
       - mount-observe
-      - network
       - network-control
       - network-observe
       - process-control
