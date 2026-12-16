@@ -100,8 +100,6 @@ Contribute to the {{product}} project!
 Contribute to the docs <contribute>
 ```
 
----
-
 ## Other documentation types
 
 Our [Reference section] is for when you need to check specific details or

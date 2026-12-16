@@ -9,14 +9,14 @@ myst:
 ```{versionadded} release-1.36
 ```
 
+{{product}} supports configuring MetalLB with multiple BGP peers, each with its
+own ASN and optional node selector. This is useful in multi-zone deployments
+where each zone peers with a different top-of-rack router.
+
 ```{note}
 Multi-peer BGP via annotations is an **alpha** feature (`k8sd/v1alpha1`).
 The interface may change without a deprecation period.
 ```
-
-{{product}} supports configuring MetalLB with multiple BGP peers, each with its
-own ASN and optional node selector. This is useful in multi-zone deployments
-where each zone peers with a different top-of-rack router.
 
 ## Prerequisites
 
