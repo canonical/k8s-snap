@@ -692,7 +692,7 @@ def _check_nonroot_nnp(instance: harness.Instance) -> None:
     ):
         assert expected in status_txt, f"Missing {expected!r} in /proc/1/status"
 
-    if config.VARIANT == "strict":
+    if config.FLAVOR == "strict":
         expected_label = (
             f"cri-containerd.apparmor.d//&snap.{config.SNAP_NAME}.containerd (enforce)"
         )
