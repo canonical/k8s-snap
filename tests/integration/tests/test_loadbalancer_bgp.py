@@ -523,7 +523,7 @@ def test_loadbalancer_bgp_bfd_session(instances: List[harness.Instance]):
 
     router_peer = {"ROUTER_IP": router_ip, "ROUTER_ASN": str(bgp.ROUTER_ASN)}
     bfd_session = bgp.load_annotations("bfd-session.yaml", **router_peer)
-    bgp.set_bgp(instance, bfd_session)
+    bgp.set_bgp(instance, bfd_session, cidr=bgp.REACHABLE_LB_CIDR)
 
     profile = bgp.bfd_profiles(bfd_session)["fast-failover"]
     profile_timers = (
@@ -639,13 +639,17 @@ def test_loadbalancer_bgp_bfd_session(instances: List[harness.Instance]):
     # with the session live.
     bgp.configure_router(router, f"no neighbor {node_ip} bfd")
     bgp.set_bgp(
-        instance, bgp.load_annotations("bfd-session-disabled.yaml", **router_peer)
+        instance,
+        bgp.load_annotations("bfd-session-disabled.yaml", **router_peer),
+        cidr=bgp.REACHABLE_LB_CIDR,
     )
     util.wait_for_json(
         instance, bgp.metallb_get("bfdprofiles"), lambda d: not d["items"]
     )
 
-    bgp.set_bgp(instance, f"{bgp.BGP_BACKEND_ANNOTATION}: native")
+    bgp.set_bgp(
+        instance, f"{bgp.BGP_BACKEND_ANNOTATION}: native", cidr=bgp.REACHABLE_LB_CIDR
+    )
     bgp.wait_for_native_backend(instance)
 
     LOG.info("Waiting for the native backend to take over the session ...")
