@@ -83,10 +83,16 @@ jobs:
     steps:
       - name: Check out code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-      - name: Setup Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      # Use runner system Python 3.12 and cache ~/.cache/pip directly; runner.environment separates workspace depths.
+      - name: Cache pip packages
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          python-version: "3.12"
+          path: ~/.cache/pip
+          key: pip-${{ runner.environment }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/integration/requirements-test.txt') }}
+          restore-keys: |
+            pip-${{ runner.environment }}-${{ runner.os }}-${{ runner.arch }}-
       - name: Install tox
         run: |
           sudo apt-get update
@@ -134,10 +140,16 @@ jobs:
           sudo docker image prune --all --force
       - name: Check out code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-      - name: Setup Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      # Use runner system Python 3.12 and cache ~/.cache/pip directly; runner.environment separates workspace depths.
+      - name: Cache pip packages
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          python-version: "3.12"
+          path: ~/.cache/pip
+          key: pip-${{ runner.environment }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/integration/requirements-test.txt') }}
+          restore-keys: |
+            pip-${{ runner.environment }}-${{ runner.os }}-${{ runner.arch }}-
       - name: Download k8s-snap
         id: download-snap
         uses: ./.github/actions/download-k8s-snap
