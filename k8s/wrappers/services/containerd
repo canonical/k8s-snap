@@ -5,7 +5,7 @@
 k8s::common::setup_env
 
 # Ensure XDG_RUNTIME_DIR exists, needed by runc for 'kubectl exec' to work
-[ ! -z "${XDG_RUNTIME_DIR:=}" ] && mkdir -p "${XDG_RUNTIME_DIR}"
+[ -n "${XDG_RUNTIME_DIR:=}" ] && mkdir -p "${XDG_RUNTIME_DIR}"
 
 # Apply apparmor profile for "cri-containerd.apparmor.d"
 if ! apparmor_parser -r "$SNAP/k8s/profiles/containerd"; then

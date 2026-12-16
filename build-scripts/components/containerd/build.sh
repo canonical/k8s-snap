@@ -1,5 +1,6 @@
 #!/bin/bash
 
+# shellcheck source=../../lib.sh
 source "${BUILD_SCRIPTS_DIR}/lib.sh"
 
 # Store the current Go snap revision

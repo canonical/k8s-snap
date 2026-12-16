@@ -346,7 +346,9 @@ destroy)
   # that would be someone else's outage. Removing fails harmlessly while
   # anything still references it.
   if profile_is_ours "$PREFIX"; then
-    lxc profile delete "$PREFIX" >/dev/null 2>&1 && log "deleted profile: $PREFIX" || true
+    if lxc profile delete "$PREFIX" >/dev/null 2>&1; then
+      log "deleted profile: $PREFIX"
+    fi
   fi
   exit 0
   ;;

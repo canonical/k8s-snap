@@ -122,6 +122,42 @@ jobs:
           cd ..
           bandit -r build-scripts/ docs/tools/ -c pyproject.toml -lll
 
+  shell-lint:
+    name: Shell lint
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Ensure shellcheck is installed
+        uses: $/.github/actions/retry-command
+        with:
+          timeout_minutes: 5
+          max_attempts: 5
+          retry_wait_seconds: 5
+          command: |
+            if ! command -v shellcheck >/dev/null 2>&1; then
+              sudo apt-get update
+              sudo apt-get install -y shellcheck
+            fi
+            shellcheck --version
+      - name: Run shellcheck
+        run: |
+          files=()
+          while IFS= read -r -d '' f; do
+            [[ -f "$f" ]] || continue
+            if [[ "$f" == *.sh ]]; then
+              files+=("$f")
+            else
+              IFS= read -r first_line < "$f" || true
+              if [[ "$first_line" =~ ^#!.*(/|[[:space:]])(ba|da|a)?sh([[:space:]]|$) ]]; then
+                files+=("$f")
+              fi
+            fi
+          done < <(git ls-files -z k8s build-scripts hack snap/hooks)
+          shellcheck -x -P SCRIPTDIR "${files[@]}"
+
   # The bot's Python lives in canonical/k8s-ai-agent-toolkit and is tested
   # there. What this repository owns is the cluster helper, the workflow and
   # action, and the config that drives them -- so that is what this validates.

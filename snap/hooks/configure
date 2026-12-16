@@ -1,6 +1,6 @@
 #!/bin/bash -e
 
-. $SNAP/k8s/lib.sh
+. "$SNAP/k8s/lib.sh"
 
 k8s::common::setup_env
 

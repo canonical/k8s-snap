@@ -314,7 +314,9 @@ k8s::common::execute() {
   declare -a args=()
 
   if [[ -f "${SNAP_COMMON}/args/${service_name}" ]]; then
-    declare -a file_args="($(cat "${SNAP_COMMON}/args/${service_name}"))"
+    local raw_args
+    raw_args=$(cat "${SNAP_COMMON}/args/${service_name}")
+    declare -a file_args="(${raw_args})"
     args+=("${file_args[@]}")
   fi
 
@@ -353,7 +355,8 @@ k8s::common::execute() {
 k8s::init::k8sd() {
   k8s::common::setup_env
 
-  mkdir -m 0700 -p "$SNAP_COMMON/args"
+  mkdir -p "$SNAP_COMMON/args"
+  chmod 0700 "$SNAP_COMMON/args"
   cp "$SNAP/k8s/args/k8sd" "$SNAP_COMMON/args/k8sd"
 }
 
