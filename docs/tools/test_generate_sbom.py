@@ -3,6 +3,7 @@
 #
 import importlib.util
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -77,6 +78,98 @@ class GenerateSbomTests(unittest.TestCase):
 
         self.assertIn("etcd", manifest["snap"]["external"])
         self.assertIn("etcd/go.mod", extra_files)
+
+    def test_rock_rawfile_localpv_sources(self):
+        module = _load_generate_sbom()
+
+        rockcraft = yaml.safe_dump(
+            {
+                "parts": {
+                    "rawfile": {
+                        "source": "https://github.com/openebs/rawfile-localpv.git",
+                        "source-tag": "v0.16.0",
+                    }
+                }
+            }
+        )
+        requirements = "grpcio\n"
+
+        manifest = {"rocks": {}}
+        extra_files = {}
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rock_dir = Path(tmpdir) / "rock-repo"
+            upstream_dir = Path(tmpdir) / "upstream-repo"
+            version_dir = rock_dir / module.RAWFILE_LOCALPV_VERSION
+            version_dir.mkdir(parents=True)
+            (version_dir / "rockcraft.yaml").write_text(rockcraft)
+            (version_dir / "requirements.txt").write_text(requirements)
+
+            git_repo_calls = []
+
+            def fake_git_repo(url, tag):
+                git_repo_calls.append((url, tag))
+                target = upstream_dir
+                if url == module.RAWFILE_LOCALPV_ROCK_REPO:
+                    target = rock_dir
+                context = MagicMock()
+                context.__enter__.return_value = target
+                return context
+
+            with (
+                patch.object(module.util, "git_repo", side_effect=fake_git_repo),
+                patch.object(
+                    module.util,
+                    "parse_output",
+                    side_effect=lambda cmd, cwd=None: (
+                        "rockcommit" if cwd == rock_dir else "upstreamcommit"
+                    ),
+                ),
+            ):
+                module.rock_rawfile_localpv(manifest, extra_files)
+
+        self.assertEqual(
+            git_repo_calls,
+            [
+                (module.RAWFILE_LOCALPV_ROCK_REPO, module.RAWFILE_LOCALPV_ROCK_TAG),
+                ("https://github.com/openebs/rawfile-localpv.git", "v0.16.0"),
+            ],
+        )
+        rock = manifest["rocks"]["rawfile-localpv"]
+        self.assertEqual(
+            rock["rock-source"],
+            {
+                "type": "git",
+                "repo": module.RAWFILE_LOCALPV_ROCK_REPO,
+                "tag": module.RAWFILE_LOCALPV_ROCK_TAG,
+                "revision": "rockcommit",
+            },
+        )
+        self.assertEqual(rock["language"], "python")
+        self.assertEqual(
+            rock["details"],
+            [
+                f"rawfile-localpv/{module.RAWFILE_LOCALPV_VERSION}/rockcraft.yaml",
+                f"rawfile-localpv/{module.RAWFILE_LOCALPV_VERSION}/requirements.txt",
+            ],
+        )
+        self.assertEqual(
+            rock["source"],
+            {
+                "type": "git",
+                "repo": "https://github.com/openebs/rawfile-localpv.git",
+                "tag": "v0.16.0",
+                "revision": "upstreamcommit",
+            },
+        )
+        self.assertEqual(
+            extra_files,
+            {
+                f"rawfile-localpv/{module.RAWFILE_LOCALPV_VERSION}/rockcraft.yaml": rockcraft,
+                f"rawfile-localpv/{module.RAWFILE_LOCALPV_VERSION}/requirements.txt": (
+                    requirements
+                ),
+            },
+        )
 
 
 if __name__ == "__main__":
