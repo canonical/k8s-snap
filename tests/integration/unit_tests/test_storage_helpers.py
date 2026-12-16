@@ -220,7 +220,7 @@ def test_storage_pod_manifest_pins_node_when_given():
     plain = test_storage._storage_pod_manifest(
         "idle-reader-pod", "idle-claim", "while true; do sleep 2; done"
     )
-    assert "nodeName" not in plain["spec"]
+    assert "nodeSelector" not in plain["spec"]
     assert plain["spec"]["volumes"][0]["persistentVolumeClaim"]["claimName"] == (
         "idle-claim"
     )
@@ -228,7 +228,7 @@ def test_storage_pod_manifest_pins_node_when_given():
     pinned = test_storage._storage_pod_manifest(
         "worker-node-writer-pod", "worker-node-claim", "sleep 30", node_name="worker-1"
     )
-    assert pinned["spec"]["nodeName"] == "worker-1"
+    assert pinned["spec"]["nodeSelector"] == {"kubernetes.io/hostname": "worker-1"}
     assert pinned["metadata"]["labels"] == {"k8s-app": "worker-node-writer-pod"}
 
 

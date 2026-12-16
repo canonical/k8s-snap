@@ -192,7 +192,8 @@ def _storage_pod_manifest(
 ) -> dict:
     """Return a busybox pod manifest mounting pvc_name at /mnt.
 
-    When node_name is given the pod is pinned to that node via spec.nodeName.
+    When node_name is given the pod is pinned via spec.nodeSelector so
+    kube-scheduler runs VolumeBinding for WaitForFirstConsumer PVCs.
     """
     spec: dict = {
         "containers": [
@@ -209,7 +210,7 @@ def _storage_pod_manifest(
         ],
     }
     if node_name:
-        spec["nodeName"] = node_name
+        spec["nodeSelector"] = {"kubernetes.io/hostname": node_name}
     return {
         "apiVersion": "v1",
         "kind": "Pod",
