@@ -8,6 +8,10 @@ inputs:
   channel:
     description: k8s snap channel.
     type: string
+  arch:
+    description: Snap architecture for channel downloads (defaults to host architecture).
+    default: ""
+    type: string
 
 outputs:
   snap-path:
@@ -63,13 +67,18 @@ runs:
       uses: $/.github/actions/retry-command
       env:
         INPUT_CHANNEL: ${{ inputs.channel }}
+        INPUT_ARCH: ${{ inputs.arch }}
       with:
         max_attempts: 5
         timeout_minutes: 3
         retry_wait_seconds: 10
         command: |
           rm -f k8s.snap k8s.assert
-          snap download k8s --channel="$INPUT_CHANNEL" --basename k8s
+          if [[ -n "$INPUT_ARCH" ]]; then
+            UBUNTU_STORE_ARCH="$INPUT_ARCH" snap download k8s --channel="$INPUT_CHANNEL" --basename k8s
+          else
+            snap download k8s --channel="$INPUT_CHANNEL" --basename k8s
+          fi
           full_path=`realpath k8s.snap`
           echo "Downloaded snap: $full_path"
           ls -lh $full_path

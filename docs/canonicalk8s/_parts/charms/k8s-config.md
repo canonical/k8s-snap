@@ -8,7 +8,7 @@
 The datastore to use in Canonical Kubernetes.
 This can only be set at deployment and cannot be changed afterward.
 
-Allowed values are "", managed-etcd, dqlite and etcd.
+Allowed values are "", managed-etcd and etcd.
 
 * "":           The charm will automatically bootstrap with the default
                 datastore managed by the k8s snap.
@@ -152,7 +152,7 @@ juju config k8s containerd-custom-registries='[{
 `string` · default ``""``
 
 Space separated list of flags and key=value pairs that will be passed as arguments to
-datastore if managed-etcd or dqlite is set as datastore.
+datastore if managed-etcd is set as datastore.
 
 Notes:
   Options may only be set on charm deployment

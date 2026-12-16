@@ -166,6 +166,7 @@ def test_airgapped_with_image_mirror(
     # Mirror images
     out = registry.exec(["k8s", "list-images"], capture_output=True, text=True)
     images = out.stdout.splitlines()
+    platform = f"linux/{registry.instance.arch}"
     for image in images:
         link = "/".join(image.split("/")[1:])
         tag = f"{registry_ip}:{REGISTRY_PORT}/{link}"
@@ -179,7 +180,8 @@ def test_airgapped_with_image_mirror(
                 "/snap/k8s/current/bin/ctr",
                 "images",
                 "pull",
-                "--all-platforms",
+                "--platform",
+                platform,
                 image,
                 ">",
                 "/dev/null",
@@ -209,7 +211,7 @@ def test_airgapped_with_image_mirror(
                 "bash",
                 "-c",
                 f"export $(grep -v '^#' /etc/environment | xargs) && "
-                f"/snap/k8s/current/bin/ctr images push --plain-http {tag}",
+                f"/snap/k8s/current/bin/ctr images push --plain-http --platform {platform} {tag}",
             ]
         )
 

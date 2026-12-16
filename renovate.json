@@ -11,5 +11,18 @@
     "ci/requirements-pyyaml.txt",
     "ci/requirements-release.txt",
     "ci/requirements-semgrep.txt"
+  ],
+  "packageRules": [
+    {
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchPackageNames": [
+        "canonical/testflinger"
+      ],
+      "matchCurrentValue": "/^submit\\/v\\d+\\.\\d+(?:\\.\\d+)?$/",
+      "overrideDatasource": "github-tags",
+      "versioning": "regex:^(?<compatibility>submit)\\/v(?<major>\\d+)\\.(?<minor>\\d+)(?:\\.(?<patch>\\d+))?$"
+    }
   ]
 }

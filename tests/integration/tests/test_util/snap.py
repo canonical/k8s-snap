@@ -57,6 +57,60 @@ def filter_arch_and_flavor(channels: List[dict], arch: str, flavor: str) -> List
     return matched_channels
 
 
+def _get_latest_edge_version(
+    channels: List[dict], arch: str, flavor: str
+) -> Optional[Tuple[int, int]]:
+    """Return the (major, minor) version published to latest/edge for arch/flavor."""
+    fallback_version = None
+    for ch in channels:
+        channel = ch.get("channel", {})
+        if channel.get("architecture") != arch:
+            continue
+
+        name = channel.get("name", "")
+        track = channel.get("track")
+        risk = channel.get("risk")
+        branch = channel.get("branch")
+
+        flavor_names = (f"edge/{flavor}", f"latest/edge/{flavor}") if flavor else ()
+        is_latest_edge = (track == "latest" and risk == "edge") or name in (
+            "edge",
+            "latest/edge",
+            *flavor_names,
+        )
+        if not is_latest_edge:
+            continue
+
+        version = (ch.get("version") or "").strip()
+        parsed = major_minor(version.split()[0]) if version else None
+        if parsed is None:
+            continue
+
+        # Prefer an exact flavor branch; fall back to unbranched latest/edge.
+        if flavor and (branch == flavor or name in flavor_names):
+            return parsed
+        if not branch and (not name or name in ("edge", "latest/edge")):
+            fallback_version = parsed
+
+    return fallback_version
+
+
+def _max_release_from_ref(ref_name: str) -> Optional[str]:
+    """Extract a major.minor release cap from release or prerelease branch names."""
+    candidate = None
+    if ref_name.startswith("release-"):
+        candidate = ref_name.removeprefix("release-")
+    elif ref_name.startswith("autoupdate/release-"):
+        candidate = ref_name.removeprefix("autoupdate/release-")
+    elif ref_name.startswith("autoupdate/v"):
+        candidate = ref_name.removeprefix("autoupdate/")
+
+    parsed = major_minor(candidate) if candidate else None
+    if parsed is None:
+        return None
+    return f"{parsed[0]}.{parsed[1]}"
+
+
 def get_most_stable_channels(
     num_of_channels: int,
     flavor: str,
@@ -69,25 +123,29 @@ def get_most_stable_channels(
     """Get an ascending list of latest channels based on the number of channels
     flavour and architecture."""
     snap_info = get_snap_info()
-    # Extract channel information and filter by architecture and flavor
-    arch_flavor_channels = filter_arch_and_flavor(
-        snap_info.get("channel-map", []), arch, flavor
-    )
+    raw_channels = snap_info.get("channel-map", [])
+    arch_flavor_channels = filter_arch_and_flavor(raw_channels, arch, flavor)
+
+    _min_release = major_minor(min_release) if min_release else None
+    _max_release = major_minor(max_release) if max_release is not None else None
+    if include_latest:
+        # Keep channel ordering monotonic when pre-release tracks exceed latest/edge.
+        latest_version = _get_latest_edge_version(raw_channels, arch, flavor)
+        if latest_version is not None and (
+            _max_release is None or latest_version < _max_release
+        ):
+            _max_release = latest_version
 
     # Dictionary to store the most stable channels for each version
     channel_map = {}
     for channel, major, minor, risk in arch_flavor_channels:
         version_key = (int(major), int(minor))
 
-        if min_release:
-            _min_release = major_minor(min_release)
-            if _min_release and version_key < _min_release:
-                continue
+        if _min_release and version_key < _min_release:
+            continue
 
-        if max_release is not None:
-            _max_release = major_minor(max_release)
-            if _max_release is not None and version_key > _max_release:
-                continue
+        if _max_release is not None and version_key > _max_release:
+            continue
 
         if version_key not in channel_map or RISK_LEVELS.index(
             risk
@@ -142,12 +200,9 @@ def build_upgrade_channel_list(
         num_channels = int(channels[1])
 
         ref_name = ref.removeprefix("refs/heads/") if ref else ""
-        if ref_name.startswith("release-"):
-            max_release = ref_name.removeprefix("release-")
-        elif local_snap_version is not None:
+        max_release = _max_release_from_ref(ref_name)
+        if max_release is None and local_snap_version is not None:
             max_release = f"{local_snap_version[0]}.{local_snap_version[1]}"
-        else:
-            max_release = None
 
         # Omit latest/edge when a local snap build is already under test.
         include_latest = ref_name == util.MAIN_BRANCH and not snap_path
@@ -187,6 +242,7 @@ def build_downgrade_channel_list(
     arch: str,
     ref: Optional[str] = None,
     min_release: Optional[str] = None,
+    local_snap_version: Optional[Tuple[int, int]] = None,
 ) -> List[str]:
     """Build the list of channels for version downgrades."""
     if isinstance(channels, str):
@@ -202,14 +258,14 @@ def build_downgrade_channel_list(
         num_channels = int(channels[1])
 
         ref_name = ref.removeprefix("refs/heads/") if ref else ""
-        max_release = (
-            ref_name.removeprefix("release-")
-            if ref_name.startswith("release-")
-            else None
-        )
-
         include_latest = ref_name == util.MAIN_BRANCH
-
+        max_release = _max_release_from_ref(ref_name)
+        if (
+            max_release is None
+            and not include_latest
+            and local_snap_version is not None
+        ):
+            max_release = f"{local_snap_version[0]}.{local_snap_version[1]}"
         return get_most_stable_channels(
             num_of_channels=num_channels,
             flavor=flavor,

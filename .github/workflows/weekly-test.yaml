@@ -110,13 +110,29 @@ jobs:
     with:
       target: ${{ matrix.target }}
 
+  test-gpu:
+    name: GPU Operator (Testflinger) - ${{ matrix.arch }}
+    if: github.event_name == 'schedule'
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ["amd64", "arm64"]
+        channel: ["latest/edge"]
+    uses: $/.github/workflows/testflinger-tests.yaml
+    with:
+      arch: ${{ matrix.arch }}
+      channel: ${{ matrix.channel }}
+    secrets:
+      TESTFLINGER_USERNAME: ${{ secrets.TESTFLINGER_USERNAME }}
+      TESTFLINGER_PASSWORD: ${{ secrets.TESTFLINGER_PASSWORD }}
+
   Mattermost:
     name: Notify Mattermost
     # Notify on success or failure but only if the event is a scheduled run.
     # We don't want to ping people of failed PRs.
     if: ${{ always() && github.event_name == 'schedule' }}
     # Note: Update results check below if you change the "needs" list.
-    needs: [test-on-fips, test-weekly, test-multipass, cncf, docs]
+    needs: [test-on-fips, test-weekly, test-multipass, cncf, docs, test-gpu]
     runs-on: ubuntu-latest
     steps:
       - name: Set current formatted date as env variable

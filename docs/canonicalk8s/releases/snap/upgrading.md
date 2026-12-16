@@ -6,6 +6,8 @@ myst:
 
 # Upgrade notes
 
+This page contains version-specific upgrade steps and compatibility changes between releases of the {{product}} snap. For general upgrade steps, see the [how to upgrade guide](/snap/howto/upgrades.md).
+
 ## Upgrade 1.35 to 1.36
 
 ### Datastore upgrade considerations
@@ -48,6 +50,33 @@ clusters keep running `kube-proxy`: the refresh deliberately leaves the
 existing datapath in place, so moving to the eBPF replacement is an explicit
 opt-in.
 
+#### Check Cilium devices
+
+Before opting in, make sure Cilium manages the cluster-facing,
+LoadBalancer/VIP and default-route interfaces.
+
+Check which devices Cilium currently manages. The `Devices:` line in the
+Cilium agent status lists them, whether they come from the
+`k8sd/v1alpha1/cilium/devices` annotation or from auto-detection:
+
+```
+sudo k8s kubectl -n kube-system exec ds/cilium -- cilium-dbg status | grep Devices
+```
+
+The default-route interface (shown by `ip route show default`), plus your
+cluster-facing and LoadBalancer/VIP interfaces, must appear in that list. If
+one is missing, for example a bridge or bond device that auto-detection
+ignores, set the `k8sd/v1alpha1/cilium/devices` annotation. When set, the
+annotation replaces auto-detection, so list all required interfaces, including
+those Cilium already manages. The following example uses an explicit list;
+wildcards such as `eth+` are also supported:
+
+```
+sudo k8s set annotations="k8sd/v1alpha1/cilium/devices=eth0,eth1,eth2"
+```
+
+#### Switch to the replacement
+
 To adopt the kube-proxy replacement on an upgraded cluster:
 
 ```
@@ -63,12 +92,10 @@ sudo k8s status
 sudo snap services k8s
 ```
 
-```{note}
+```{warning}
 This changes how service traffic is routed on every node. Roll it out during a
 maintenance window and validate your workloads afterwards.
-```
 
-```{warning}
 Disabling `kube-proxy` on 1.36 is not reversible while the network feature is
 enabled. If you try to set `network.kube-proxy-enabled` back to `true`, it will
 be rejected as long as the default Cilium network is in use.

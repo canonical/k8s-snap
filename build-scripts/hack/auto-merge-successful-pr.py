@@ -6,6 +6,7 @@ import json
 import sys
 
 LABEL = "automerge"
+PASSING_CONCLUSIONS = {"success", "skipped", "neutral"}
 
 
 def sh(cmd: str) -> str:
@@ -19,13 +20,39 @@ def sh(cmd: str) -> str:
 
 def get_pull_requests() -> list:
     """Fetch open pull requests matching some label."""
-    prs_json = sh("gh pr list --state open --json number,labels")
+    prs_json = sh("gh pr list --state open --json number,labels,headRefOid")
     prs = json.loads(prs_json)
     return [pr for pr in prs if any(label["name"] == LABEL for label in pr["labels"])]
 
 
-def check_pr_passed(pr_number) -> bool:
+def head_runs_passed(head_sha: str) -> bool:
+    """Check that PR workflows ran on the head commit and every latest run passed.
+
+    Runs awaiting approval create no check runs, so `gh pr checks` alone
+    cannot tell skipped CI apart from green CI.
+    """
+    runs = json.loads(sh(
+        f"gh api --paginate --slurp "
+        f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={head_sha}&per_page=100"
+    ))
+    latest = {}
+    for page in runs:
+        for run in page["workflow_runs"]:
+            key = (run["workflow_id"], run["event"])
+            if key not in latest or run["created_at"] > latest[key]["created_at"]:
+                latest[key] = run
+    # Dynamic runs (CodeQL, Copilot) don't prove the repo's own CI was triggered.
+    return any(run["event"] == "pull_request" for run in latest.values()) and all(
+        run["status"] == "completed" and run["conclusion"] in PASSING_CONCLUSIONS
+        for run in latest.values()
+    )
+
+
+def check_pr_passed(pr_number, head_sha) -> bool:
     """Check if all status checks passed for the given PR."""
+    if not head_runs_passed(head_sha):
+        return False
+
     # gh pr checks exits non-zero when checks are pending or failed, but still
     # emits valid JSON to stdout. Avoid raising so pending PRs are quietly
     # skipped rather than counted as processing errors.
@@ -40,10 +67,11 @@ def check_pr_passed(pr_number) -> bool:
     return all(check["bucket"] in ["pass", "skipping"] for check in checks)
 
 
-def merge_pr(pr_number) -> None:
+def merge_pr(pr_number, head_sha) -> None:
     """Merge the PR using admin bypass, no review step required."""
     print(f"All status checks passed for PR #{pr_number}. Proceeding with merge...")
-    sh(f"gh pr merge {pr_number} --admin --squash")
+    # Refuse the merge if the head moved after the checks were evaluated.
+    sh(f"gh pr merge {pr_number} --admin --squash --match-head-commit {head_sha}")
 
 
 def process_pull_requests():
@@ -54,8 +82,8 @@ def process_pull_requests():
     for pr in prs:
         pr_number: int = pr["number"]
         try:
-            if check_pr_passed(pr_number):
-                merge_pr(pr_number)
+            if check_pr_passed(pr_number, pr["headRefOid"]):
+                merge_pr(pr_number, pr["headRefOid"])
             else:
                 print(f"Status checks have not passed for PR #{pr_number}. Skipping merge.")
         except Exception as e:
