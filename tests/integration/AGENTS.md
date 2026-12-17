@@ -25,7 +25,7 @@ All runtime config is via `TEST_*` environment variables. Key variables:
 | `TEST_SNAP_NAME` | `k8s` | Snap name when installing from store |
 | `TEST_FLAVOR` | `classic` | Snap flavor: `classic` or `strict` |
 | `TEST_SKIP_CLEANUP` | `0` | Set to `1` to leave instances alive after tests |
-| `TEST_LXD_IMAGE` | `ubuntu:22.04` | LXD image for containers |
+| `TEST_LXD_IMAGE` | `ubuntu:22.04` | LXD image for containers; remote refs are copied into the local LXD store at session start and launched as `local:<remote>-<alias>` |
 | `TEST_VERSION_UPGRADE_CHANNELS` | _(none)_ | Space-separated channel list for upgrade tests |
 | `TEST_INSPECTION_REPORTS_DIR` | _(none)_ | Directory for post-test inspection reports |
 
