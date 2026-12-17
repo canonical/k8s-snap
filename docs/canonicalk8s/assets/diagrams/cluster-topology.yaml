@@ -62,6 +62,7 @@ document:
                   - Application containers
           - id: cp_snap
             level: 2
+            variant: highlight-orange
             heading: k8s snap
             direction: horizontal
             sizing_w: hug
@@ -108,6 +109,7 @@ document:
         children:
           - id: worker_snap
             level: 2
+            variant: highlight-orange
             heading: k8s snap
             direction: horizontal
             sizing_w: fill
