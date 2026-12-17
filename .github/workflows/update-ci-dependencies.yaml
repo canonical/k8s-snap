@@ -17,9 +17,16 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
 
       - name: Install Python dependencies
-        run: pip install "requests==2.33.1"
+        run: pip install --require-hashes -r ci/requirements-pip-tools.txt
 
       - name: Check for action updates
         id: check
@@ -29,7 +36,7 @@ jobs:
 
       - name: Create pull request
         if: steps.check.outputs.has-changes == 'true'
-        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8
         with:
           commit-message: "ci: update GitHub Actions to latest versions"
           title: "ci: update GitHub Actions to latest versions"
@@ -52,6 +59,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
@@ -59,7 +68,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install pip-tools
-        run: pip install "pip-tools==8.3.0" "requests==2.33.1"
+        run: pip install --require-hashes -r ci/requirements-pip-tools.txt
 
       - name: Update pip lock files
         id: check
@@ -67,7 +76,7 @@ jobs:
 
       - name: Create pull request
         if: steps.check.outputs.has-changes == 'true'
-        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8
         with:
           commit-message: "ci: update pip dependencies"
           title: "ci: update pip dependencies"

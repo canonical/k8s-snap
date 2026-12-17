@@ -75,6 +75,11 @@ function run_with_timeout {
   return $exit_code
 }
 
+function limit_lines {
+  local max_lines="$1"
+  awk -v max="$max_lines" 'NR <= max { print; next } { printf "[truncated after %d lines]\n", max; exit }'
+}
+
 function is_service_active {
   local service
   service=$1
@@ -104,34 +109,34 @@ function collect_sbom {
 }
 
 function collect_system_info {
-  mkdir -p $INSPECT_DUMP/sys
+  mkdir -p "$INSPECT_DUMP"/sys
   log_info "Copy processes list to the final report tarball"
-  ps -ef > $INSPECT_DUMP/sys/ps
+  ps -ef > "$INSPECT_DUMP"/sys/ps
 
   log_info "Copy disk usage information to the final report tarball"
-  df -h | grep "^/" &> $INSPECT_DUMP/sys/disk_usage
+  df -h | grep "^/" &> "$INSPECT_DUMP"/sys/disk_usage
 
   log_info "Copy /proc/mounts to the final report tarball"
-  cp /proc/mounts $INSPECT_DUMP/sys/proc-mounts
+  cp /proc/mounts "$INSPECT_DUMP"/sys/proc-mounts
 
   log_info "Copy memory usage information to the final report tarball"
-  free -m > $INSPECT_DUMP/sys/memory_usage
+  free -m > "$INSPECT_DUMP"/sys/memory_usage
 
   log_info "Copy swap information to the final report tarball"
   if [ -r /proc/swaps ]; then
     cp --no-preserve=mode,ownership /proc/swaps "$INSPECT_DUMP/sys/swap"
   fi
   log_info "Copy node uptime to the final report tarball"
-  uptime > $INSPECT_DUMP/sys/uptime
+  uptime > "$INSPECT_DUMP"/sys/uptime
 
   log_info "Copy /etc/os-release to the final report tarball"
-  cp /etc/os-release $INSPECT_DUMP/sys/etc-os-release
+  cp /etc/os-release "$INSPECT_DUMP"/sys/etc-os-release
 
   log_info "Copy loaded kernel modules to the final report tarball"
-  lsmod > $INSPECT_DUMP/sys/loaded_kernel_modules
+  lsmod > "$INSPECT_DUMP"/sys/loaded_kernel_modules
 
   log_info "Copy dmesg entries"
-  dmesg -H > $INSPECT_DUMP/sys/dmesg
+  dmesg -H > "$INSPECT_DUMP"/sys/dmesg
 }
 
 function collect_k8s_diagnostics {
@@ -142,7 +147,7 @@ function collect_k8s_diagnostics {
   snap version &>"$INSPECT_DUMP/snap-version.log"
   snap list k8s &>"$INSPECT_DUMP/snap-list-k8s.log"
   snap services k8s &>"$INSPECT_DUMP/snap-services-k8s.log"
-  snap logs k8s -n $NUM_SNAP_LOG_ENTRIES &>"$INSPECT_DUMP/snap-logs-k8s.log"
+  snap logs k8s -n "$NUM_SNAP_LOG_ENTRIES" &>"$INSPECT_DUMP/snap-logs-k8s.log"
 
   log_info "Copy k8s diagnostics to the final report tarball"
   run_with_timeout "k8s kubectl version &>$INSPECT_DUMP/k8s-version.log"
@@ -181,7 +186,8 @@ function collect_service_diagnostics {
 }
 
 function collect_registry_mirror_logs {
-  local mirror_units=`systemctl list-unit-files --state=enabled | grep "registry-" | awk '{print $1}'`
+  local mirror_units
+  mirror_units=$(systemctl list-unit-files --state=enabled | grep "registry-" | awk '{print $1}')
   if [ -n "$mirror_units" ]; then
     mkdir -p "$INSPECT_DUMP/mirrors"
 
@@ -193,10 +199,11 @@ function collect_registry_mirror_logs {
 
 function collect_core_dumps {
   mkdir -p "$INSPECT_DUMP/core_dumps"
-  if [[ -d $CORE_DUMP_DIR && ! -z $(ls -A $CORE_DUMP_DIR) ]]; then
-    local dump_dir_size=$(du -sh $CORE_DUMP_DIR)
+  if [[ -d $CORE_DUMP_DIR && -n $(ls -A "$CORE_DUMP_DIR") ]]; then
+    local dump_dir_size
+    dump_dir_size=$(du -sh "$CORE_DUMP_DIR")
     log_info "Collecting core dumps from $CORE_DUMP_DIR. Size: $dump_dir_size"
-    cp $CORE_DUMP_DIR/* "$INSPECT_DUMP/core_dumps/"
+    cp "$CORE_DUMP_DIR"/* "$INSPECT_DUMP/core_dumps/"
   else
     log_info "Core dump directory empty or missing, skipping..."
   fi
@@ -206,14 +213,57 @@ function collect_network_diagnostics {
   log_info "Copy network diagnostics to the final report tarball"
   ip a &>"$INSPECT_DUMP/ip-a.log" || true
   ip r &>"$INSPECT_DUMP/ip-r.log" || true
-  iptables-save &>"$INSPECT_DUMP/iptables.log" || true
-  iptables-legacy-save &>"$INSPECT_DUMP/iptables-legacy.log" || true
+  iptables-save -c &>"$INSPECT_DUMP/iptables.log" || true
+  iptables-legacy-save -c &>"$INSPECT_DUMP/iptables-legacy.log" || true
   ss -plnt &>"$INSPECT_DUMP/ss-plnt.log" || true
 
-  ip6tables-save &>"$INSPECT_DUMP/iptables6.log" || true
-  ip6tables-legacy-save &>"$INSPECT_DUMP/iptables6-legacy.log" || true
+  ip6tables-save -c &>"$INSPECT_DUMP/iptables6.log" || true
+  ip6tables-legacy-save -c &>"$INSPECT_DUMP/iptables6-legacy.log" || true
   ss -plntu &>"$INSPECT_DUMP/ss-plntu.log" || true
   grep -Ei "^(HTTP_PROXY|HTTPS_PROXY|NO_PROXY)=" /etc/environment > "$INSPECT_DUMP/proxy_in_etc_environment"
+
+  # iptables-save only dumps its configured backend; nft captures the full
+  # nf_tables ruleset, including native rules from tools like Docker.
+  if command -v nft &>/dev/null; then
+    nft list ruleset &>"$INSPECT_DUMP/nft-ruleset.log" || true
+  fi
+
+  if command -v conntrack &>/dev/null; then
+    run_with_timeout "conntrack -L 2>&1" | limit_lines 10000 >"$INSPECT_DUMP/conntrack-table.log" || true
+    run_with_timeout "conntrack -S" &>"$INSPECT_DUMP/conntrack-stats.log" || true
+  fi
+
+  if command -v nstat &>/dev/null; then
+    nstat -az &>"$INSPECT_DUMP/nstat.log" || true
+  fi
+}
+
+function collect_cilium_diagnostics {
+  local node_name=""
+  if [ -f /var/snap/k8s/common/args/kubelet ]; then
+    node_name=$(sed -nE 's/^[[:space:]]*--hostname-override[=[:space:]]+["'\'']?([^"'\''[:space:]]+)["'\'']?[[:space:]]*$/\1/p' /var/snap/k8s/common/args/kubelet | tail -n 1)
+  fi
+  if [ -z "$node_name" ]; then
+    node_name=$(run_with_timeout "k8s local-node-status --output-format yaml 2>/dev/null" | sed -nE 's/^name:[[:space:]]*["'\'']?([^"'\''[:space:]]+)["'\'']?[[:space:]]*$/\1/p' | head -n 1)
+  fi
+  if [ -z "$node_name" ]; then
+    node_name=$(hostname)
+  fi
+
+  local cilium_pod
+  # shellcheck disable=SC2016 # $1 expands in the bash -c invoked by run_with_timeout.
+  cilium_pod=$(run_with_timeout 'k8s kubectl get pod -n kube-system -l k8s-app=cilium --field-selector "spec.nodeName=$1" -o "jsonpath={.items[0].metadata.name}" 2>/dev/null' _ "$node_name")
+
+  if [ -z "$cilium_pod" ]; then
+    log_info "No local Cilium pod found, skipping Cilium diagnostics"
+    return
+  fi
+
+  log_info "Copy Cilium drop/trace monitor sample to the final report tarball"
+  # cilium-dbg monitor streams forever, so cap both runtime and output size.
+  timeout 10s k8s kubectl exec "$cilium_pod" -n kube-system -c cilium-agent -- \
+    cilium-dbg monitor --type drop --type trace 2>&1 \
+    | limit_lines 10000 >"$INSPECT_DUMP/cilium-monitor.log" || true
 }
 
 function check_expected_services {
@@ -332,6 +382,9 @@ collect_k8s_diagnostics
 
 printf -- 'Collecting networking information\n'
 collect_network_diagnostics
+
+printf -- 'Collecting Cilium diagnostics\n'
+collect_cilium_diagnostics
 
 if [ -f "$TIMEOUT_LOG" ]; then
   timeout_count=$(wc -l <"$TIMEOUT_LOG")

@@ -9,7 +9,25 @@ permissions:
   contents: read
 
 jobs:
+  select-branches:
+    name: Select component update branches
+    runs-on: ubuntu-latest
+    outputs:
+      branches: ${{ steps.branches.outputs.branches }}
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Detect active release branches
+        id: branches
+        run: |
+          branches=$(python3 ci/k8s-ci.py store list-channels --arch amd64 --flavor classic --risk edge --require-git-branch --include latest/edge --format branches)
+          echo "Selected update branches: $branches"
+          echo "branches=$branches" >> "$GITHUB_OUTPUT"
+
   update:
+    needs: [select-branches]
     permissions:
       contents: write # for peter-evans/create-pull-request to create branch
       pull-requests: write # for peter-evans/create-pull-request to create a PR
@@ -17,19 +35,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        branch:
-          # Keep main branch up to date
-          - main
-          # Supported release branches
-          - release-1.37
-          - release-1.36
-          - release-1.35
-          - release-1.34
-          - release-1.33
-          - release-1.32
+        branch: ${{ fromJson(needs.select-branches.outputs.branches) }}
 
     steps:
+      - name: Checkout hash-pinned hack requirements
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: build-scripts/hack
+      - name: Stage hack requirements
+        run: cp build-scripts/hack/requirements.txt "$RUNNER_TEMP/hack-requirements.txt"
       - name: Checking out repo
+        # zizmor: ignore[artipacked] BOT_SSH_KEY configured for component git operations
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ matrix.branch }}
@@ -38,11 +55,11 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
-          python-version: "3.10"
+          python-version: "3.12"
 
       - name: Install dependencies
         run: |
-          pip3 install -r ./build-scripts/hack/requirements.txt
+          pip3 install --require-hashes -r "$RUNNER_TEMP/hack-requirements.txt"
 
       - name: Check for new component versions
         run: |
@@ -50,7 +67,7 @@ jobs:
              $(test "$GITHUB_EVENT_NAME" = "pull_request" && echo "--dry-run")
 
       - name: Create pull request
-        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8
         with:
           commit-message: "[${{ matrix.branch }}] Update component versions"
           title: "[${{ matrix.branch }}] Update component versions"

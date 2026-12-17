@@ -4,6 +4,8 @@ myst:
     description: How to upgrade Canonical Kubernetes to new minor and patch versions.
 ---
 
+(charm-upgrade)=
+
 # How to upgrade {{product}} 
 
 It is recommended that you keep your Kubernetes deployment
@@ -211,6 +213,10 @@ will result in the units blocking and indicating they cannot upgrade.
 
 See Kubernetes' [version skew policy]
 ```
+
+### Check version specific instructions
+
+Check the "Upgrade notes" section of the {ref}`release notes <charm-release-notes-index>` for the version you are upgrading to, for any version-specific considerations or manual steps.
 
 ### Run the pre-upgrade-check
 

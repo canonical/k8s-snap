@@ -1,10 +1,9 @@
 #
 # Copyright 2026 Canonical, Ltd.
 #
-import itertools
 import logging
 from pathlib import Path
-from typing import Generator, Iterator, List, Optional, Union
+from typing import Generator, List, Optional, Union
 
 import pytest
 from pytest_subunit import SubunitTerminalReporter
@@ -14,13 +13,21 @@ from test_util.registry import Registry
 
 LOG = logging.getLogger(__name__)
 
-pytest_plugins = ("pytest_tagging", "pytest_benchmark")
+pytest_plugins = ("pytest_tagging",)
+
+
+_TEST_UTIL_DIR = Path(__file__).resolve().parent / "test_util"
 
 
 def pytest_itemcollected(item):
-    """
-    A hook to ensure all tests have at least one tag before execution.
-    """
+    """Reject unit tests under test_util/ and require at least one test tag."""
+    if Path(item.path).resolve().is_relative_to(_TEST_UTIL_DIR):
+        pytest.fail(
+            f"The test {item.nodeid} lives under tests/test_util/, which runs across "
+            "every e2e matrix cell. Move unit tests to tests/integration/unit_tests/ "
+            "(executed via `tox -e unit`)."
+        )
+
     # Check for tags in the pytest.mark attributes
     marked_tags = [mark for mark in item.iter_markers(name="tags")]
     if not marked_tags or not any(tag.args[0] in tags.TEST_TAGS for tag in marked_tags):
@@ -95,9 +102,11 @@ def h() -> harness.Harness:
         h = harness.MultipassHarness()
     elif config.SUBSTRATE == "juju":
         h = harness.JujuHarness()
+    elif config.SUBSTRATE == "bare_metal":
+        h = harness.BareMetalHarness()
     else:
         raise harness.HarnessError(
-            "TEST_SUBSTRATE must be one of: lxd, multipass, juju"
+            "TEST_SUBSTRATE must be one of: lxd, multipass, juju, bare_metal"
         )
 
     yield h
@@ -132,10 +141,22 @@ def registry(h: harness.Harness) -> Optional[Registry]:
 
 
 @pytest.fixture(scope="function")
-def function_scoped_registry(h: harness.Harness) -> Registry:
-    registry = Registry(h)
+def function_scoped_registry(
+    h: harness.Harness,
+) -> Generator[Registry, None, None]:
+    registry = Registry(h, proxy=False)
     yield registry
-    registry.cleanup()
+
+    if config.SKIP_CLEANUP:
+        LOG.warning("Skipping clean-up of registry instance, delete it on your own")
+        return
+
+    try:
+        if config.INSPECTION_REPORTS_DIR and registry.instance:
+            LOG.debug("Generating inspection report for function-scoped registry")
+            _generate_inspection_report(h, registry.instance.id)
+    finally:
+        registry.cleanup()
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -164,8 +185,7 @@ def pytest_configure(config):
         "containerd_cfgdir: The instance containerd config directory, defaults to /etc/containerd."
         "network_type: Specify network type to use for the infrastructure (IPv4, Dualstack or IPv6).\n"
         "etcd_count: Mark a test to specify how many etcd instance nodes need to be created (None by default)\n"
-        "node_count: Mark a test to specify how many instance nodes need to be created\n"
-        "snap_versions: Mark a test to specify snap_versions for each node\n",
+        "node_count: Mark a test to specify how many instance nodes need to be created\n",
     )
 
     if config.option.subunit:
@@ -187,15 +207,6 @@ def node_count(request) -> int:
         return 1
     node_count_arg, *_ = node_count_marker.args
     return int(node_count_arg)
-
-
-def snap_versions(request) -> Iterator[Optional[str]]:
-    """An endless iterable of snap versions for each node in the test."""
-    marking = ()
-    if snap_version_marker := request.node.get_closest_marker("snap_versions"):
-        marking, *_ = snap_version_marker.args
-    # endlessly repeat of the configured snap version after exhausting the marking
-    return itertools.chain(marking, itertools.repeat(None))
 
 
 @pytest.fixture(scope="function")
@@ -247,9 +258,7 @@ def containerd_cfgdir(request) -> str:
 @pytest.fixture(scope="function")
 def instances(
     h: harness.Harness,
-    registry: Registry,
     node_count: int,
-    tmp_path: Path,
     disable_k8s_bootstrapping: bool,
     required_ports: List[int],
     no_setup: bool,
@@ -265,15 +274,21 @@ def instances(
     if node_count <= 0:
         pytest.xfail("Test requested 0 or fewer instances, skip this test.")
 
+    registry: Optional[Registry] = (
+        request.getfixturevalue("registry")
+        if not no_setup and config.USE_LOCAL_MIRROR
+        else None
+    )
+
     LOG.info(f"Creating {node_count} instances")
     instances: List[harness.Instance] = []
-
-    for _, snap in zip(range(node_count), snap_versions(request)):
+    for _ in range(node_count):
         # Create <node_count> instances and setup the k8s snap in each.
         instance = h.new_instance(network_type=network_type)
         instances.append(instance)
 
         util.preload_snaps(instance)
+        util.ensure_fips_instance(instance)
 
         h.open_ports(
             instance.id,
@@ -281,10 +296,11 @@ def instances(
         )
 
         if not no_setup:
-            util.setup_core_dumps(instance)
-            util.setup_k8s_snap(instance, snap)
+            if config.INSPECTION_REPORTS_DIR:
+                util.setup_core_dumps(instance)
+            util.setup_k8s_snap(instance)
 
-            if config.USE_LOCAL_MIRROR:
+            if registry:
                 registry.apply_configuration(instance, containerd_cfgdir)
 
     if not disable_k8s_bootstrapping and not no_setup:
@@ -324,7 +340,14 @@ def instances(
             continue
 
         try:
-            util.remove_k8s_snap(instance)
+            util.remove_k8s_snap(instance, retries=10)
+        except Exception as e:
+            LOG.warning(
+                "Failed to cleanly remove k8s snap during teardown on %s: %s",
+                instance.id,
+                e,
+                exc_info=True,
+            )
         finally:
             instance.delete()
 

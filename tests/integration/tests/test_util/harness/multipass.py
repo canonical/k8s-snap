@@ -7,9 +7,11 @@ import os
 import re
 import shlex
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import List
 
+from tenacity import RetryError, retry_if_exception
 from test_util import config
 from test_util.harness import Harness, HarnessError, Instance
 from test_util.util import run, stubbornly
@@ -36,6 +38,7 @@ class MultipassHarness(Harness):
         self.memory = config.MULTIPASS_MEMORY
         self.disk = config.MULTIPASS_DISK
         self.cloud_init = config.MULTIPASS_CLOUD_INIT
+        self.reboot_after_cloud_init = config.MULTIPASS_REBOOT_AFTER_CLOUD_INIT
         self.instances = set()
 
         LOG.debug("Configured Multipass substrate (image %s)", self.image)
@@ -43,10 +46,10 @@ class MultipassHarness(Harness):
     def new_instance(
         self, network_type: str = "IPv4", name_suffix: str = ""
     ) -> Instance:
-        if network_type not in ("IPv4", "IPv6", "dualstack"):
+        network_type_clean = network_type.lower()
+        if network_type_clean not in ("ipv4", "ipv6", "dualstack"):
             raise HarnessError(
-                "Unknown network type: %s; supported types: IPv4, IPv6, dualstack",
-                network_type,
+                f"Unknown network type: {network_type}; supported types: IPv4, IPv6, dualstack"
             )
 
         instance_id = (
@@ -77,19 +80,16 @@ class MultipassHarness(Harness):
 
                 # Replace environment variables in the format ${VAR} or $VAR
                 def replace_env_var(match):
-                    LOG.info(match)
                     var_name = match.group(1) or match.group(2)
-                    LOG.info(var_name)
                     return os.environ.get(var_name, match.group(0))
 
-                LOG.info(os.environ)
                 cloud_init_content = re.sub(
                     r"\$\{([^}]+)\}|\$([A-Za-z_][A-Za-z0-9_]*)",
                     replace_env_var,
                     cloud_init_content,
                 )
 
-                LOG.info("Using cloud-init: %s", cloud_init_content)
+                LOG.info("Using cloud-init: %s", self.cloud_init)
                 # Note(ben): Multipass does not handle restarts in
                 # cloud-init very well and the command times out even if
                 # the underlying machine works just fine.
@@ -102,9 +102,57 @@ class MultipassHarness(Harness):
                     sensitive_kwargs=True,
                     check=False,
                 )
-                stubbornly(retries=200, delay_s=10).until(
-                    lambda p: json.loads(p.stdout).get("status") == "done"
-                ).exec(
+                socket_failures = 0
+                max_socket_failures = 6
+
+                def _cloud_init_done(p: subprocess.CompletedProcess) -> bool:
+                    nonlocal socket_failures
+                    stderr = (p.stderr or "").strip()
+                    if "cannot connect to the multipass socket" in stderr:
+                        socket_failures += 1
+                        LOG.warning(
+                            "multipassd socket unreachable while waiting for %s "
+                            "(%d/%d): %s",
+                            instance_id,
+                            socket_failures,
+                            max_socket_failures,
+                            stderr,
+                        )
+                        if socket_failures >= max_socket_failures:
+                            raise HarnessError(
+                                f"multipass daemon unreachable while waiting for "
+                                f"{instance_id}: {stderr}"
+                            )
+                        return False
+
+                    socket_failures = 0
+                    if not (p.stdout or "").strip():
+                        if stderr:
+                            LOG.debug(
+                                "cloud-init status returned rc=%s stderr=%s",
+                                p.returncode,
+                                stderr,
+                            )
+                        return False
+
+                    try:
+                        return json.loads(p.stdout).get("status") == "done"
+                    except json.JSONDecodeError:
+                        LOG.debug(
+                            "cloud-init status returned non-JSON output (rc=%s): %r",
+                            p.returncode,
+                            p.stdout,
+                        )
+                        return False
+
+                stubbornly(
+                    retries=200,
+                    delay_s=10,
+                    retry=retry_if_exception(
+                        lambda exc: isinstance(exc, Exception)
+                        and not isinstance(exc, HarnessError)
+                    ),
+                ).until(_cloud_init_done).exec(
                     [
                         "multipass",
                         "exec",
@@ -130,11 +178,15 @@ class MultipassHarness(Harness):
 
         self.instances.add(instance_id)
 
+        # TODO(multipass): revert once canonical/multipass#4199, #5476, and #5616 are fixed.
+        if self.cloud_init and self.reboot_after_cloud_init:
+            self.restart_instance(instance_id)
+
         instance = Instance(self, instance_id)
         stubbornly(retries=5, delay_s=5).on(instance).exec(
             ["snap", "wait", "system", "seed.loaded"]
         )
-        if network_type in ("IPv6", "dualstack"):
+        if network_type_clean in ("ipv6", "dualstack"):
             LOG.debug("Enabling IPv6 support in instance %s", instance_id)
             try:
                 self.exec(
@@ -170,16 +222,19 @@ class MultipassHarness(Harness):
                 instance_id,
                 ["mkdir", "-m=0777", "-p", Path(destination).parent.as_posix()],
             )
-            run(
-                [
-                    "sudo",
-                    "multipass",
-                    "transfer",
-                    source,
-                    f"{instance_id}:{destination}",
-                ]
-            )
-        except subprocess.CalledProcessError as e:
+            # Multipass is strictly confined with a private /tmp, so stream via
+            # stdin instead of passing host paths.
+            with open(source, "rb") as src:
+                run(
+                    [
+                        "multipass",
+                        "transfer",
+                        "-",
+                        f"{instance_id}:{destination}",
+                    ],
+                    stdin=src,
+                )
+        except (OSError, subprocess.CalledProcessError) as e:
             raise HarnessError("multipass file push command failed") from e
 
     def pull_file(self, instance_id: str, source: str, destination: str):
@@ -192,17 +247,26 @@ class MultipassHarness(Harness):
         LOG.debug(
             "Copying file %s from instance %s to %s", source, instance_id, destination
         )
+        dest_path = Path(destination)
+        tmp_path = None
         try:
-            run(
-                [
-                    "sudo",
-                    "multipass",
-                    "transfer",
-                    f"{instance_id}:{source}",
-                    destination,
-                ]
-            )
-        except subprocess.CalledProcessError as e:
+            # Stream to a temp sibling outside snap confinement, then replace
+            # destination atomically so failures leave existing files intact.
+            with tempfile.NamedTemporaryFile(dir=dest_path.parent, delete=False) as dst:
+                tmp_path = Path(dst.name)
+                run(
+                    [
+                        "multipass",
+                        "transfer",
+                        f"{instance_id}:{source}",
+                        "-",
+                    ],
+                    stdout=dst,
+                )
+            os.replace(tmp_path, dest_path)
+        except (OSError, subprocess.CalledProcessError) as e:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
             raise HarnessError("multipass file pull command failed") from e
 
     def exec(self, instance_id: str, command: list, **kwargs):
@@ -235,10 +299,14 @@ class MultipassHarness(Harness):
             raise HarnessError(f"unknown instance {instance_id}")
 
         try:
+            # Stop then start so QEMU exits before booting, avoiding multipass restart's race.
             stubbornly(delay_s=5, retries=20).exec(
-                ["multipass", "restart", instance_id], timeout=60 * 5
+                ["multipass", "stop", instance_id], timeout=60 * 5
             )
-        except subprocess.CalledProcessError as e:
+            stubbornly(delay_s=5, retries=20).exec(
+                ["multipass", "start", instance_id], timeout=60 * 5
+            )
+        except (subprocess.CalledProcessError, RetryError) as e:
             raise HarnessError(f"failed to restart instance {instance_id}") from e
 
     def open_ports(self, instance_id: str, ports: List[int]):

@@ -2,42 +2,52 @@ name: Trivy Security Scan
 
 # Deliberately not triggered by pull_request. This scans the published channels
 # on the release branches rather than a PR's own changes, and it files CVE
-# tickets into Jira, which must not happen from a PR run. The PR's own snap is
-# scanned by the security-scan job in lint_and_integration.yaml, which also
-# exercises security-scan.yaml. Use workflow_dispatch to test an edit.
+# tickets into Jira, which must not happen from a PR run. Repo Code Scanning on
+# pushes/PRs runs in trivy-repo.yaml, while the PR's built snap is checked by
+# the security-scan job in lint_and_integration.yaml. Use workflow_dispatch to test an edit.
 on:
   workflow_dispatch:
   schedule:
     - cron: "0 0 * * *" # Runs every midnight
 
 permissions:
-  contents: read
-  actions: read
+  contents: read # for actions/checkout to fetch code
+  actions: read # for gh run download to fetch artifacts
 
 jobs:
+  select-targets:
+    name: Select Trivy scan targets
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.targets.outputs.targets }}
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Detect published edge channels and branches
+        id: targets
+        run: |
+          targets=$(python3 ci/k8s-ci.py store list-channels --arch amd64 --flavor classic --risk edge --require-git-branch --include latest/edge --format branch-channel)
+          echo "Selected Trivy targets: $targets"
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+
   Trivy:
+    needs: [select-targets]
     permissions:
-     contents: read # for actions/checkout to fetch code
-     # security-events: write is required for github/codeql-action/upload-sarif to upload SARIF results
-     security-events: write
+      contents: read # for actions/checkout to fetch code
+      actions: read # for gh run download to fetch artifacts
+      # security-events: write is required for github/codeql-action/upload-sarif to upload SARIF results
+      security-events: write # for github/codeql-action/upload-sarif to upload SARIF results
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Latest branches
-          - { branch: main, channel: latest/edge }
-          # Stable branches
-          # Add branches to test here
-          # TODO: automatically retrieve the list of channels.
-          - { branch: release-1.32, channel: 1.32-classic/edge }
-          - { branch: release-1.33, channel: 1.33-classic/edge }
-          - { branch: release-1.34, channel: 1.34-classic/edge }
-          - { branch: release-1.35, channel: 1.35-classic/edge }
-          - { branch: release-1.36, channel: 1.36-classic/edge }
-          - { branch: release-1.37, channel: 1.37-classic/edge }
-    uses: ./.github/workflows/security-scan.yaml
+        include: ${{ fromJson(needs.select-targets.outputs.targets) }}
+    uses: $/.github/workflows/security-scan.yaml
     with:
       channel: ${{ matrix.channel }}
       checkout-ref: ${{ matrix.branch }}
       upload-reports-to-jira: true
-    secrets: inherit
+    secrets:
+      CVE_JIRA_WEBHOOK_URL: ${{ secrets.CVE_JIRA_WEBHOOK_URL }}
+      CVE_JIRA_WEBHOOK_TOKEN: ${{ secrets.CVE_JIRA_WEBHOOK_TOKEN }}

@@ -1,7 +1,8 @@
 name: Charm e2e tests
 
 permissions:
-  contents: read
+  contents: read # for actions/checkout to fetch code
+  actions: read # for gh run download to fetch artifacts
 
 on:
   workflow_call:
@@ -29,19 +30,19 @@ on:
 jobs:
   check-charm-channel:
     name: Check if charm channel is available
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       channel-available: ${{ steps.check-channel.outputs.channel-available }}
     steps:
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Setup Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
-          python-version: '3.12'
+          persist-credentials: false
       - name: Setup Astral UV
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        timeout-minutes: 5
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Install tox with UV
+        timeout-minutes: 5
         run: uv tool install tox --with tox-uv
       - name: Check charm channel availability
         id: check-channel
@@ -57,7 +58,7 @@ jobs:
           fi
 
   charm-e2e-tests:
-    name: Test ${{ inputs.arch }} ${{ matrix.test }}
+    name: Test ${{ inputs.arch }}
     needs: check-charm-channel
     if: needs.check-charm-channel.outputs.channel-available == 'true'
     runs-on: ${{ inputs.arch == 'arm64' && 'self-hosted-linux-arm64-jammy-large' || 'self-hosted-linux-amd64-jammy-xlarge' }}
@@ -67,20 +68,49 @@ jobs:
     steps:
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Setup Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
-          python-version: '3.10'
+          persist-credentials: false
       - name: Download k8s-snap
         id: download-snap
-        uses: ./.github/actions/download-k8s-snap
+        uses: $/.github/actions/download-k8s-snap
         with:
           channel: ${{ inputs.channel }}
           artifact: ${{ inputs.artifact }}
       - name: Setup LXD
+        id: setup-lxd
+        continue-on-error: true
+        timeout-minutes: 10
         uses: canonical/setup-lxd@8c6a87bfb56aa48f3fb9b830baa18562d8bfd4ee # v1
-      - name: Install virtualenv
-        run: sudo apt install -y python3.10-venv
+      - name: Cleanup LXD after failure
+        if: steps.setup-lxd.outcome == 'failure'
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          sudo systemctl stop snapd.service snapd.socket || true
+          sudo systemctl start snapd.socket snapd.service || true
+          for id in $(snap changes 2>/dev/null | awk '/^[0-9]+/ {if ($2 == "Doing" || $2 == "Do" || $2 == "Undoing") print $1}'); do
+            echo "Aborting in-flight snap change $id..."
+            sudo snap abort "$id" || true
+          done
+          echo "Waiting for in-flight snap changes to settle..."
+          for i in $(seq 1 36); do
+            changes=$(snap changes 2>/dev/null | awk '/^[0-9]+/ {if ($2 == "Doing" || $2 == "Do" || $2 == "Undoing") print $1, $2}')
+            if [ -z "$changes" ]; then
+              echo "All snap changes settled."
+              break
+            fi
+            echo "Still in progress ($i/36): $changes"
+            sleep 5
+          done
+          snap changes || true
+      - name: Retry Setup LXD
+        if: steps.setup-lxd.outcome == 'failure'
+        timeout-minutes: 10
+        uses: canonical/setup-lxd@8c6a87bfb56aa48f3fb9b830baa18562d8bfd4ee # v1
+      - name: Disable lxd ipv6
+        run: |
+          # Disable lxdbr0 IPv6 before bootstrap because runner hosts lack IPv6 egress.
+          lxc network set lxdbr0 ipv6.address none
       - name: Generate snap tarball
         env:
           SNAP_PATH: ${{ steps.download-snap.outputs.snap-path }}
@@ -89,13 +119,13 @@ jobs:
           mv "$SNAP_PATH" snap_installation/k8s.snap
           tar cvzf snap_installation.tar.gz -C snap_installation/ .
       - name: Setup Astral UV
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          python-version: ${{ env.python-version }}
+        timeout-minutes: 5
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Install tox with UV
+        timeout-minutes: 5
         run: uv tool install tox --with tox-uv
       - name: Install charmcraft, juju, juju-crashdump
-        uses: ./.github/actions/retry-command
+        uses: $/.github/actions/retry-command
         with:
           timeout_minutes: 10
           max_attempts: 5
@@ -105,7 +135,7 @@ jobs:
             sudo snap install juju --channel=3/stable --classic
             sudo snap install juju-crashdump --classic
       - name: Download charms ${{ inputs.charm-channel }} ${{ inputs.arch }}
-        uses: ./.github/actions/retry-command
+        uses: $/.github/actions/retry-command
         env:
           INPUT_ARCH: ${{ inputs.arch }}
           INPUT_CHARM_CHANNEL: ${{ inputs.charm-channel }}
@@ -143,18 +173,149 @@ jobs:
           echo "Total physical RAM on the host:"
           free -g
       - name: Bootstrap Juju controller (lxd)
+        timeout-minutes: 50
         run: |
-          juju bootstrap localhost lxd
+          pre_containers=$(mktemp)
+          if ! timeout 15s lxc list -c n --format csv > "$pre_containers"; then
+            echo "Failed to list initial lxc containers" >&2
+            rm -f "$pre_containers"
+            exit 1
+          fi
+
+          has_controller() {
+            local ctrl="$1"
+            local json
+            local ret=0
+            json=$(timeout 15s juju controllers --format json) || ret=$?
+            if [ "$ret" -ne 0 ]; then
+              echo "Warning: failed to query juju controllers ($ret)" >&2
+              return 0
+            fi
+            echo "$json" | jq -e --arg c "$ctrl" '.controllers // {} | has($c)' >/dev/null
+          }
+
+          cleanup() {
+            timeout 1m juju kill-controller --no-prompt -t 30s lxd || echo "juju kill-controller failed or timed out ($?)"
+            if has_controller lxd; then
+              timeout 15s juju unregister --no-prompt lxd || echo "juju unregister failed or timed out ($?)"
+            fi
+            if [ -f "$pre_containers" ]; then
+              local current_containers
+              current_containers=$(mktemp)
+              if ! timeout 15s lxc list -c n --format csv | sort > "$current_containers"; then
+                echo "Failed to list lxc containers during cleanup" >&2
+                rm -f "$current_containers"
+                return 1
+              fi
+              comm -23 "$current_containers" <(sort "$pre_containers") | (grep -E '^juju-' || true) | xargs -r -n 1 timeout 30s lxc delete -f || echo "lxc delete failed ($?)"
+              if ! timeout 15s lxc list -c n --format csv | sort > "$current_containers"; then
+                echo "Failed to list lxc containers after deletion" >&2
+                rm -f "$current_containers"
+                return 1
+              fi
+              local stale
+              stale=$(comm -23 "$current_containers" <(sort "$pre_containers") | (grep -E '^juju-' || true))
+              rm -f "$current_containers"
+              if [ -n "$stale" ]; then
+                echo "Warning: stale juju containers remain after cleanup: $stale" >&2
+                return 1
+              fi
+            fi
+          }
+
+          if has_controller lxd; then
+            echo "Pre-existing lxd controller found before bootstrap" >&2
+            rm -f "$pre_containers"
+            exit 1
+          fi
+
+          # Retry once after cleaning lingering controller state if bootstrap hangs.
+          ret=0
+          timeout -k 10s 20m juju bootstrap localhost lxd --debug || ret=$?
+          if [ "$ret" -ne 0 ]; then
+            echo "Bootstrap failed or timed out; retrying after cleanup..."
+            cleanup || { echo "Cleanup failed before retry" >&2; exit 1; }
+            if has_controller lxd; then
+              timeout 15s juju unregister --no-prompt lxd || echo "juju unregister failed or timed out ($?)"
+            fi
+            if has_controller lxd; then
+              echo "Controller lxd still present in juju controllers" >&2
+              exit 1
+            fi
+            ret=0
+            timeout -k 10s 20m juju bootstrap localhost lxd --debug || ret=$?
+            if [ "$ret" -ne 0 ]; then
+              cleanup || true
+              rm -f "$pre_containers"
+              exit "$ret"
+            fi
+          fi
+          rm -f "$pre_containers"
+      - name: Resolve k8s-operator ref
+        id: operator-ref
+        env:
+          CANDIDATE_REF: ${{ github.base_ref || github.ref_name }}
+        run: |
+          candidate="${CANDIDATE_REF#refs/heads/}"
+          operator_repo="https://github.com/canonical/k8s-operator.git"
+
+          ref_exists() {
+            local ret=0
+            for _ in 1 2 3; do
+              ret=0
+              git ls-remote --exit-code "$operator_repo" "refs/heads/$1" >/dev/null 2>&1 || ret=$?
+              if [ "$ret" -eq 0 ]; then
+                return 0
+              elif [ "$ret" -eq 2 ]; then
+                return 1
+              fi
+              sleep 2
+            done
+            return 1
+          }
+
+          target=""
+          if [ -n "$candidate" ] && ref_exists "$candidate"; then
+            target="$candidate"
+          fi
+
+          if [ -z "$target" ] && [ -n "$candidate" ]; then
+            if [[ "$candidate" =~ (release-[0-9]+\.[0-9]+) ]]; then
+              rel="${BASH_REMATCH[1]}"
+              if ref_exists "$rel"; then
+                target="$rel"
+              fi
+            elif [[ "$candidate" =~ ([0-9]+\.[0-9]+) ]]; then
+              rel="release-${BASH_REMATCH[1]}"
+              if ref_exists "$rel"; then
+                target="$rel"
+              fi
+            fi
+          fi
+
+          if [ -z "$target" ] && [ -f "build-scripts/components/kubernetes/version" ]; then
+            k8s_ver=$(cat "build-scripts/components/kubernetes/version")
+            if [[ "$k8s_ver" =~ ([0-9]+\.[0-9]+) ]]; then
+              rel="release-${BASH_REMATCH[1]}"
+              if ref_exists "$rel"; then
+                target="$rel"
+              fi
+            fi
+          fi
+
+          if [ -z "$target" ]; then
+            target="main"
+          fi
+
+          echo "Resolved k8s-operator ref: $target"
+          echo "ref=$target" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           repository: canonical/k8s-operator
-          ref: ${{ github.base_ref || github.ref_name }}
+          ref: ${{ steps.operator-ref.outputs.ref }}
           path: ${{ env.K8S_OPERATOR }}
-      - name: Disable lxd ipv6
-        run: |
-          # The charm tests can't handle ipv6 dualstack.
-          lxc network set lxdbr0 ipv6.address none
-      - name: Run e2e test ${{matrix.test}}
+      - name: Run e2e tests
         env:
           INPUT_ARCH: ${{ inputs.arch }}
         run: |
@@ -191,6 +352,7 @@ jobs:
           fi
       - name: Upload debug artifacts
         if: failure()
+        timeout-minutes: 5
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: charm-e2e-tests-${{ inputs.arch }}

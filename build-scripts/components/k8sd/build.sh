@@ -1,5 +1,6 @@
 #!/bin/bash
 
+# shellcheck source=../../lib.sh
 source "${BUILD_SCRIPTS_DIR}/lib.sh"
 
 # Store the current Go snap revision
@@ -20,7 +21,6 @@ maj_min=$(awk '/^go /{print $2}' go.mod | cut -d. -f1,2)
 echo "Refreshing to go ${maj_min}-fips/stable channel..."
 retry 5 10 snap refresh go --channel="${maj_min}"-fips/stable
 
-VERSION="${2}"
 INSTALL="${1}"
 
 mkdir -p "${INSTALL}"

@@ -4,8 +4,29 @@
     "config:recommended"
   ],
   "ignorePaths": [
+    "build-scripts/hack/requirements.txt",
     "ci/requirements-bandit.txt",
     "ci/requirements-ci.txt",
+    "ci/requirements-pip-tools.txt",
+    "ci/requirements-pyyaml.txt",
+    "ci/requirements-release.txt",
     "ci/requirements-semgrep.txt"
+  ],
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "enabled": true
+  },
+  "packageRules": [
+    {
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchPackageNames": [
+        "canonical/testflinger"
+      ],
+      "matchCurrentValue": "/^submit\\/v\\d+\\.\\d+(?:\\.\\d+)?$/",
+      "overrideDatasource": "github-tags",
+      "versioning": "regex:^(?<compatibility>submit)\\/v(?<major>\\d+)\\.(?<minor>\\d+)(?:\\.(?<patch>\\d+))?$"
+    }
   ]
 }

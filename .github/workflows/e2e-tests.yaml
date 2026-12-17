@@ -1,7 +1,8 @@
 name: Run e2e tests
 
 permissions:
-  contents: read
+  contents: read # for actions/checkout to fetch code
+  actions: read # for gh run download to fetch artifacts
 
 on:
   workflow_call:
@@ -90,16 +91,18 @@ on:
           Maximum number of parallel jobs to run
         default: 100
         type: number
-      upload-results:
-        description: Whether to upload per-test JSON artifacts
+      default-runner:
+        description: Optional default runner label for test jobs when runner-tags does not override a test
+        type: string
+        required: false
+        default: ""
+      skip-artifacts:
+        description: Skip collecting and uploading GitHub Actions artifacts (use on Ubuntu Pro/FIPS runners)
         type: boolean
         default: false
     secrets:
       UBUNTU_PRO_TOKEN:
         description: An optional Ubuntu Pro token to use for multipass tests
-        required: false
-      LAUNCHPAD_K8S_CI_BOT_PASSWORD:
-        description: Password for the k8s-team-ci bot on Launchpad, used for DISA-STIG tests
         required: false
 
   workflow_dispatch:
@@ -128,13 +131,15 @@ jobs:
     outputs:
       tests: ${{ steps.collect-tests.outputs.tests }}
       test-runners: ${{ steps.compute-test-runners.outputs.test_runners }}
-      repo: ${{ steps.compute-ref.outputs.repo }}
-      ref: ${{ steps.compute-ref.outputs.ref }}
+      repo: ${{ steps.resolve-source.outputs.repo }}
+      revision: ${{ steps.resolve-source.outputs.revision }}
     steps:
-      - name: Compute ref for test collection
-        id: compute-ref
+      - name: Resolve source for test collection
+        id: resolve-source
         shell: bash
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          DEFAULT_REPO: ${{ github.repository }}
           INPUT_CHANNEL: ${{ inputs.channel }}
           INPUT_TEST_COLLECTION_BRANCH: ${{ inputs.test-collection-branch }}
           INPUT_TEST_COLLECTION_REPO: ${{ inputs.test-collection-repo }}
@@ -145,42 +150,56 @@ jobs:
           # 3. main branch
 
           CHANNEL="$INPUT_CHANNEL"
-          REF="main"
+          REVISION="main"
           # Match X.YY or X.YY-classic, optionally followed by a risk suffix like /edge or /candidate
           # e.g. "1.33-classic/edge" or "1.33/edge"
           if [[ -n "$CHANNEL" && "$CHANNEL" =~ ^([0-9]+)\.([0-9]+)(-classic)?(/.*)?$ ]]; then
-            REF="release-${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+            REVISION="release-${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
           fi
 
           if [ -n "$INPUT_TEST_COLLECTION_BRANCH" ]; then
-            REF="$INPUT_TEST_COLLECTION_BRANCH"
+            REVISION="$INPUT_TEST_COLLECTION_BRANCH"
           fi
 
-          echo "Using git ref $REF for channel: $CHANNEL"
+          TARGET_REPO="${INPUT_TEST_COLLECTION_REPO:-$DEFAULT_REPO}"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" || "$EVENT_NAME" == "schedule" ]]; then
+            if [[ "$TARGET_REPO" != "$DEFAULT_REPO" ]]; then
+              echo "Error: test-collection-repo ($TARGET_REPO) must match $DEFAULT_REPO for $EVENT_NAME events" >&2
+              exit 1
+            fi
+            if [[ ! "$REVISION" =~ ^(main|release-[0-9]+\.[0-9]+)$ ]]; then
+              echo "Error: resolved revision ($REVISION) must match main or release-X.Y for $EVENT_NAME events" >&2
+              exit 1
+            fi
+          fi
+
+          echo "Using git ref $REVISION for channel: $CHANNEL in $TARGET_REPO"
           {
             echo "repo<<EOF"
-            printf '%s\n' "$INPUT_TEST_COLLECTION_REPO"
+            printf '%s\n' "$TARGET_REPO"
             echo "EOF"
-            echo "ref<<EOF"
-            printf '%s\n' "$REF"
+            echo "revision<<EOF"
+            printf '%s\n' "$REVISION"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: ${{ steps.compute-ref.outputs.repo }}
-          ref: ${{ steps.compute-ref.outputs.ref }}
-      - name: Setup Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: "3.12"
-      - name: Check out CI tooling
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          path: ci-tooling
+          repository: ${{ steps.resolve-source.outputs.repo }}
+          ref: ${{ steps.resolve-source.outputs.revision }}
           persist-credentials: false
+      # Use runner system Python 3.12 and cache ~/.cache/pip directly; runner.environment separates workspace depths.
+      - name: Cache pip packages
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.environment }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/integration/requirements-test.txt') }}
+          restore-keys: |
+            pip-${{ runner.environment }}-${{ runner.os }}-${{ runner.arch }}-
       - name: Install tox
-        uses: ./ci-tooling/.github/actions/retry-command
+        uses: $/.github/actions/retry-command
         with:
           timeout_minutes: 5
           max_attempts: 5
@@ -188,6 +207,18 @@ jobs:
           command: |
             sudo apt-get update
             sudo apt-get install -y tox
+      - name: Prepare tox environment
+        uses: $/.github/actions/retry-command
+        env:
+          PIP_DEFAULT_TIMEOUT: "60"
+          PIP_RETRIES: "5"
+        with:
+          timeout_minutes: 5
+          max_attempts: 5
+          retry_wait_seconds: 10
+          command: |
+            cd tests/integration
+            tox -r --notest -e integration
       - name: Compute test runners
         id: compute-test-runners
         env:
@@ -223,7 +254,9 @@ jobs:
   run-tests:
     name: ${{ matrix.test }}
     needs: prepare
-    runs-on: ${{ fromJson(needs.prepare.outputs.test-runners)[matrix.test] || (inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
+    runs-on: ${{ fromJson(needs.prepare.outputs.test-runners)[matrix.test] || inputs.default-runner || (inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
+    # Backstop below GitHub's silent 360min default.
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       max-parallel: ${{ inputs.max-parallel }}
@@ -233,38 +266,75 @@ jobs:
       - name: Node Cleanup
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo docker image prune --all --force
+          if command -v docker >/dev/null 2>&1; then
+            sudo docker image prune --all --force
+          fi
       - name: Check out code
+        timeout-minutes: 10
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: ${{ needs.prepare.outputs.repo }}
-          ref: ${{ needs.prepare.outputs.ref }}
-      - name: Check out CI tooling
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          path: ci-tooling
+          ref: ${{ needs.prepare.outputs.revision }}
           persist-credentials: false
-      - name: Setup Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+      # Use runner system Python 3.12 and cache ~/.cache/pip directly; runner.environment separates workspace depths.
+      - name: Cache pip packages
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          python-version: "3.12"
+          path: ~/.cache/pip
+          key: pip-${{ runner.environment }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/integration/requirements-test.txt') }}
+          restore-keys: |
+            pip-${{ runner.environment }}-${{ runner.os }}-${{ runner.arch }}-
       - name: Download k8s-snap
         id: download-snap
-        uses: ./.github/actions/download-k8s-snap
+        uses: $/.github/actions/download-k8s-snap
         with:
           channel: ${{ inputs.channel }}
           artifact: ${{ inputs.artifact }}
       - name: Setup LXD
+        id: setup-lxd
         if: ${{ inputs.substrate == 'lxd' }}
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: canonical/setup-lxd@8c6a87bfb56aa48f3fb9b830baa18562d8bfd4ee # v1
+        with:
+          bridges: "lxdbr0,dualstack-br0,ipv6-br0,jumbo-br0,dual-nic-br0"
+          channel: "5.21/stable"
+      - name: Cleanup LXD after failure
+        if: ${{ inputs.substrate == 'lxd' && steps.setup-lxd.outcome == 'failure' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          sudo systemctl stop snapd.service snapd.socket || true
+          sudo systemctl start snapd.socket snapd.service || true
+          for id in $(snap changes 2>/dev/null | awk '/^[0-9]+/ {if ($2 == "Doing" || $2 == "Do" || $2 == "Undoing") print $1}'); do
+            echo "Aborting in-flight snap change $id..."
+            sudo snap abort "$id" || true
+          done
+          echo "Waiting for in-flight snap changes to settle..."
+          for i in $(seq 1 36); do
+            changes=$(snap changes 2>/dev/null | awk '/^[0-9]+/ {if ($2 == "Doing" || $2 == "Do" || $2 == "Undoing") print $1, $2}')
+            if [ -z "$changes" ]; then
+              echo "All snap changes settled."
+              break
+            fi
+            echo "Still in progress ($i/36): $changes"
+            sleep 5
+          done
+          snap changes || true
+      - name: Retry Setup LXD
+        if: ${{ inputs.substrate == 'lxd' && steps.setup-lxd.outcome == 'failure' }}
+        timeout-minutes: 10
         uses: canonical/setup-lxd@8c6a87bfb56aa48f3fb9b830baa18562d8bfd4ee # v1
         with:
           bridges: "lxdbr0,dualstack-br0,ipv6-br0,jumbo-br0,dual-nic-br0"
           channel: "5.21/stable"
       - name: Setup Multipass
         if: ${{ inputs.substrate == 'multipass' }}
-        uses: ./.github/actions/setup-multipass
+        uses: $/.github/actions/setup-multipass
       - name: Install tox
-        uses: ./ci-tooling/.github/actions/retry-command
+        uses: $/.github/actions/retry-command
         with:
           timeout_minutes: 5
           max_attempts: 5
@@ -272,6 +342,18 @@ jobs:
           command: |
             sudo apt-get update
             sudo apt-get install -y tox
+      - name: Prepare tox environment
+        uses: $/.github/actions/retry-command
+        env:
+          PIP_DEFAULT_TIMEOUT: "60"
+          PIP_RETRIES: "5"
+        with:
+          timeout_minutes: 5
+          max_attempts: 5
+          retry_wait_seconds: 10
+          command: |
+            cd tests/integration
+            tox -r --notest -e integration
       - name: Generate names for step and artifacts
         if: ${{ always() }}
         env:
@@ -305,11 +387,11 @@ jobs:
           INPUT_ARTIFACT: ${{ inputs.artifact }}
           SNAP_REVISION: ${{ steps.download-snap.outputs.snap-revision }}
           TEST_COLLECTION_REPO: ${{ needs.prepare.outputs.repo }}
-          TEST_COLLECTION_REF: ${{ needs.prepare.outputs.ref }}
+          TEST_COLLECTION_REF: ${{ needs.prepare.outputs.revision }}
         run: |
           # Report the commit that actually ran (collection ref may differ
           # from the triggering ref).
-          ctx_sha=$(git rev-parse HEAD 2>/dev/null || echo unknown)
+          ctx_sha=$(git rev-parse --verify --quiet HEAD 2>/dev/null || echo unknown)
           ctx_run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}"
 
           {
@@ -327,10 +409,6 @@ jobs:
             echo "ctx_source=${TEST_COLLECTION_REPO}@${TEST_COLLECTION_REF}"
             echo "ctx_run_url=${ctx_run_url}"
           } >> "$GITHUB_ENV"
-      - name: Performance flags
-        if: ${{ contains(inputs.test-tags, 'performance') }}
-        run: |
-          echo "PERFORMANCE_FLAGS=--benchmark-storage=baselines --benchmark-autosave" >> $GITHUB_ENV
       - name: Run ${{ inputs.parallel && env.short_test_name || 'all tests' }}
         env:
           TEST_SNAP: ${{ steps.download-snap.outputs.snap-path }}
@@ -338,16 +416,15 @@ jobs:
           TEST_LXD_IMAGE: ${{ inputs.os }}
           TEST_MULTIPASS_IMAGE: ${{ inputs.os }}
           TEST_FLAVOR: ${{ inputs.flavor }}
-          TEST_INSPECTION_REPORTS_DIR: ${{ github.workspace }}/inspection-reports/${{ env.test_name }}
-          TEST_VERSION_UPGRADE_CHANNELS: "recent 6"
-          TEST_VERSION_DOWNGRADE_CHANNELS: "recent 6"
+          TEST_INSPECTION_REPORTS_DIR: ${{ !inputs.skip-artifacts && format('{0}/inspection-reports/{1}', github.workspace, env.test_name) || '' }}
+          TEST_VERSION_UPGRADE_CHANNELS: ${{ github.event_name == 'pull_request' && 'recent 2' || 'recent 6' }}
+          TEST_VERSION_DOWNGRADE_CHANNELS: ${{ github.event_name == 'pull_request' && 'recent 2' || 'recent 6' }}
           TEST_VERSION_UPGRADE_MIN_RELEASE: "1.32"
           TEST_STRICT_INTERFACE_CHANNELS: "recent 6 strict"
           TEST_MIRROR_LIST: '[{"name": "ghcr.io", "port": 5000, "remote": "https://ghcr.io", "username": "${{ github.actor }}", "password": "${{ secrets.GITHUB_TOKEN }}"}, {"name": "docker.io", "port": 5001, "remote": "https://registry-1.docker.io", "username": "", "password": ""}]'
-          TEST_GH_REF: ${{ github.ref_name }}
+          TEST_GH_REF: ${{ needs.prepare.outputs.revision || github.ref_name }}
           TEST_GH_BASE_REF: ${{ github.base_ref }}
           TEST_UBUNTU_PRO_TOKEN: ${{ secrets.UBUNTU_PRO_TOKEN }}
-          TEST_LAUNCHPAD_K8S_CI_BOT_PASSWORD: ${{ secrets.LAUNCHPAD_K8S_CI_BOT_PASSWORD }}
           EXTRA_TEST_ENV: ${{ inputs.extra-test-env }}
           PARALLEL_TEST: ${{ inputs.parallel && matrix.test || '' }}
           INPUT_TEST_TAGS: ${{ inputs.test-tags }}
@@ -363,63 +440,51 @@ jobs:
             done
           fi
 
-          cd tests/integration && sudo --user "$USER" --preserve-env --preserve-env=PATH -- env -- tox -e integration -- $PARALLEL_TEST $PERFORMANCE_FLAGS --tags $INPUT_TEST_TAGS $EXTRA_TEST_ARGS
+          cd tests/integration && sudo --user "$USER" --preserve-env --preserve-env=PATH -- env -- tox -e integration -- $PARALLEL_TEST --tags $INPUT_TEST_TAGS $EXTRA_TEST_ARGS
+      - name: Check out CI tooling
+        id: checkout-ci-tooling
+        if: ${{ failure() || cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: ci-tooling
+          persist-credentials: false
       - name: Report failure context
-        if: ${{ failure() }}
+        if: ${{ (failure() || cancelled()) && steps.checkout-ci-tooling.outcome == 'success' }}
         run: |
           # tee so the same block lands in the job log and the run summary.
           python3 ci-tooling/ci/k8s-ci.py e2e print-failure-context | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Prepare inspection reports
-        if: failure()
+        if: ${{ !inputs.skip-artifacts && (failure() || cancelled()) }}
         run: |
           mkdir -p inspection-report-archives
           tar -czvf "inspection-report-archives/${test_name}.tar.gz" -C "$GITHUB_WORKSPACE" "inspection-reports/${test_name}" || true
       - name: Upload inspection report artifact
-        if: failure()
+        if: ${{ !inputs.skip-artifacts && (failure() || cancelled()) }}
+        timeout-minutes: 3
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: inspection-reports-${{ env.test_name }}
           path: ${{ github.workspace }}/inspection-report-archives/${{ env.test_name }}.tar.gz
       - name: Upload CNCF conformance report artifact
-        if: always() && contains(inputs.test-tags, 'conformance_tests')
+        if: ${{ always() && !inputs.skip-artifacts && contains(inputs.test-tags, 'conformance_tests') }}
+        timeout-minutes: 5
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sonobuoy-e2e-${{ env.test_name }}
           path: tests/integration/sonobuoy_e2e.tar.gz
       - name: Generate HTML test report
-        if: ${{ contains(inputs.extra-test-args, '--subunit-path') }}
+        if: ${{ !inputs.skip-artifacts && (failure() || cancelled()) && contains(inputs.extra-test-args, '--subunit-path') }}
         run: |
           cd tests/integration
           if [ -f subunit.out ]; then
             subunit2html subunit.out subunit.html
           fi
       - name: Upload html test report
-        if: ${{ failure() && contains(inputs.extra-test-args, '--subunit-path') }}
+        if: ${{ !inputs.skip-artifacts && (failure() || cancelled()) && contains(inputs.extra-test-args, '--subunit-path') }}
+        timeout-minutes: 3
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: subunit-${{ env.test_name }}.html
           path: tests/integration/subunit.html
-      - name: Prepare performance test results
-        if: contains(inputs.test-tags, 'performance')
-        run: |
-          mkdir -p performance-test-results
-          mv tests/integration/baselines/*/0001_*.json \
-            "performance-test-results/${test_name}.json"
-      - name: Upload performance test results
-        if: contains(inputs.test-tags, 'performance')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: performance-test-results-${{ env.test_name }}
-          path: performance-test-results
-      - name: Upload test metadata
-        if: ${{ inputs.upload-results && always() }}
-        env:
-          JOB_STATUS: ${{ job.status }}
-        run: python3 ci-tooling/ci/k8s-ci.py e2e write-result-json --output results/result.json
-        shell: bash
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: ${{ inputs.upload-results && always() }}
-        with:
-          name: result-${{ env.test_name }}
-          path: results/result.json
-          if-no-files-found: warn

@@ -13,11 +13,16 @@ on:
     pull_request:
         paths:
             - .github/workflows/security-triage.yaml
-            - ci/security_triage.py
+            - ci/k8s-ci.py
+            - ci/cmds/**
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
-    contents: read
-    security-events: read
+    contents: read # for actions/checkout to fetch code
+    security-events: read # to read code scanning alerts via gh api
 
 jobs:
     triage:
@@ -35,17 +40,30 @@ jobs:
               with:
                   python-version: "3.12"
 
+            - name: Install tox
+              uses: $/.github/actions/retry-command
+              with:
+                  timeout_minutes: 5
+                  max_attempts: 5
+                  retry_wait_seconds: 5
+                  command: |
+                      sudo apt-get update
+                      sudo apt-get install -y tox
+
             - name: Restore triage state
               uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
                   path: /tmp/security-triage-state.json
-                  key: security-triage-state-${{ github.run_id }}-${{ github.run_attempt }}
-                  restore-keys: security-triage-state-
+                  key: security-triage-state-v2-${{ github.run_id }}-${{ github.run_attempt }}
+                  restore-keys: security-triage-state-v2-
 
             - name: Run security triage
+              working-directory: ci/
               env:
-                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
                   MATTERMOST_BOT_WEBHOOK_URL: ${{ secrets.MATTERMOST_BOT_WEBHOOK_URL }}
+                  MATTERMOST_BOT_TOKEN: ${{ secrets.MATTERMOST_BOT_TOKEN }}
+                  MATTERMOST_SERVER: ${{ secrets.MATTERMOST_SERVER }}
                   # Kubernetes CI Night's watch channel
                   MATTERMOST_CHANNEL_ID: "4axiydhyxfr8px4phe9d5wgx7w"
                   STATE_FILE: /tmp/security-triage-state.json
@@ -53,9 +71,10 @@ jobs:
                   FULL_MODE: ${{ inputs.full || 'false' }}
               run: |
                   if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
-                    python3 ci/security_triage.py --dry-run --full
+                    flags=(--dry-run --full)
                   elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$FULL_MODE" == "true" ]]; then
-                    python3 ci/security_triage.py --full
+                    flags=(--full)
                   else
-                    python3 ci/security_triage.py
+                    flags=()
                   fi
+                  tox -e k8s-ci -- security triage --state-file "$STATE_FILE" "${flags[@]}"

@@ -4,6 +4,8 @@ myst:
     description: "Install Canonical Kubernetes how-to guide index, covering charm, LXD, Terraform and custom configuration and deployment options."
 ---
 
+(charm-install)=
+
 # Install {{product}}
 
 There's more than one way to install {{product}}. You'll find links to

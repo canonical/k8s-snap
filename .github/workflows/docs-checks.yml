@@ -15,18 +15,17 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       changed_files: ${{ steps.changes.outputs.changed_files }}
-      repo: ${{ steps.changes.outputs.repo }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Get changed files list with git diff
         id: changes
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
-          EVENT_REPO: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name || github.repository }}
         run: |
           # Fetch the base branch to ensure we have the history for the comparison
           git fetch origin "$BASE_REF"
@@ -38,21 +37,17 @@ jobs:
 
           # Pass the space-delimited list to the step output
           echo "Changed files: $FILE_LIST"
-          echo "Repo for tests: $EVENT_REPO"
           echo "changed_files=$FILE_LIST" >> $GITHUB_OUTPUT
-          echo "repo=$EVENT_REPO" >> $GITHUB_OUTPUT
 
   linkcheck:
     needs: prepare 
-    uses: ./.github/workflows/linkcheck.yaml
+    uses: $/.github/workflows/linkcheck.yaml
     with:
       changed_files: ${{ needs.prepare.outputs.changed_files }}
-      repo: ${{ needs.prepare.outputs.repo }}
-      ref: ${{ github.head_ref }}
 
   docs-spread-tests:
     needs: prepare
-    uses: ./.github/workflows/docs-spread-tests.yaml
+    uses: $/.github/workflows/docs-spread-tests.yaml
     with:
       changed_files: ${{ needs.prepare.outputs.changed_files }}
 
@@ -62,6 +57,7 @@ jobs:
     - name: Checkout
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
+        persist-credentials: false
         fetch-depth: 0
 
     - name: Set up Python
@@ -88,7 +84,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
+        with:
+          persist-credentials: false
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
@@ -102,7 +99,6 @@ jobs:
       - name: Install Python dependencies
         run: |
           pip install --require-hashes -r ci/requirements-ci.txt
-          pip install tox
 
       - name: Test charm reference generation
         run: cd ci && tox -e test

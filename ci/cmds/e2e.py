@@ -6,14 +6,13 @@
 e2e-tests.yaml subcommands for `k8s-ci`.
 
 Turns the run context from the workflow's "Collect run context" step into
-the failure-context table and result.json, so the formatting logic lives
-in one place instead of duplicated bash heredocs.
+the failure-context table, so the formatting logic lives in one place
+instead of duplicated bash heredocs.
 """
 
 import argparse
-import json
 import os
-from typing import Any, Dict
+from typing import Dict
 
 # Set by the workflow's "Collect run context" step as ctx_<field> env vars.
 _CTX_FIELDS = (
@@ -50,15 +49,6 @@ def add_e2e_cmds(parser: argparse.ArgumentParser) -> None:
         help="Print a markdown table describing a failed e2e job.",
     )
     p.set_defaults(func=cmd_print_failure_context)
-
-    p = e2e_sub.add_parser(
-        "write-result-json",
-        help="Write the machine-readable result.json for an e2e job.",
-    )
-    p.add_argument(
-        "--output", "-o", default="results/result.json", help="Output file path."
-    )
-    p.set_defaults(func=cmd_write_result_json)
 
 
 def _context_from_env() -> Dict[str, str]:
@@ -108,47 +98,4 @@ def cmd_print_failure_context(args: argparse.Namespace) -> int:
     ctx = _context_from_env()
     test_name = os.environ.get("test_name", "")
     print(build_failure_context_table(ctx, test_name))
-    return 0
-
-
-def build_result(ctx: Dict[str, str], status: str) -> Dict[str, Any]:
-    """
-    Build the machine-readable result dict written to result.json.
-
-    `channel`, `revision`, and `artifact` are kept raw (empty for fields that
-    don't apply to the run) rather than the human-readable fallbacks used in
-    the failure table, so existing consumers that group by channel/os/arch
-    (e.g. `ci/cmds/mattermost.py`) are unaffected.
-    """
-    return {
-        "os": ctx["os"],
-        "arch": ctx["arch"],
-        "channel": ctx["channel"],
-        "revision": ctx["revision"],
-        "artifact": ctx["artifact"],
-        "substrate": ctx["substrate"],
-        "flavor": ctx["flavor"],
-        "runner": ctx["runner"],
-        "attempt": ctx["attempt"],
-        "sha": ctx["sha"],
-        "source": ctx["source"],
-        "run_url": ctx["run_url"],
-        "test": ctx["test"],
-        "status": status,
-    }
-
-
-def cmd_write_result_json(args: argparse.Namespace) -> int:
-    """Write result.json for the current job and echo it to stdout."""
-    ctx = _context_from_env()
-    status = os.environ.get("JOB_STATUS", "")
-    result = build_result(ctx, status)
-
-    out_dir = os.path.dirname(args.output)
-    if out_dir:
-        os.makedirs(out_dir, exist_ok=True)
-    with open(args.output, "w", encoding="utf-8") as fh:
-        json.dump(result, fh)
-
-    print(json.dumps(result, indent=2))
     return 0

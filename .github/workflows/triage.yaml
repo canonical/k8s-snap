@@ -173,6 +173,7 @@ jobs:
             cancel-in-progress: false
         # Maintainer pipeline runs cluster reproduction and fix drafting.
         runs-on: [self-hosted, linux, noble, xlarge]
+        environment: triage-bot
         permissions:
             contents: read
             issues: read
@@ -185,13 +186,14 @@ jobs:
                   fetch-depth: 0
 
             - name: Set up AI Agent Toolkit
-              uses: ./.github/actions/setup-triage-toolkit
+              uses: $/.github/actions/setup-triage-toolkit
               with:
                   token: ${{ secrets.BOT_TOKEN }}
 
             - name: Run triage pipeline (unprivileged)
               env:
                   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  OPENROUTER_API_KEY: ${{ secrets.TRIAGE_OPENROUTER_API_KEY }}
                   GOOGLE_API_KEY: ${{ secrets.TRIAGE_GOOGLE_API_KEY }}
                   GITHUB_EVENT_PATH: ${{ github.event_path }}
                   EVENT_NAME: ${{ github.event_name }}
@@ -245,6 +247,7 @@ jobs:
 
             - name: Upload triage artifacts
               if: always()
+              timeout-minutes: 5
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
               with:
                   name: triage-artifacts-${{ needs.gate.outputs.issue }}
@@ -283,7 +286,7 @@ jobs:
                   fetch-depth: 0
 
             - name: Set up AI Agent Toolkit
-              uses: ./.github/actions/setup-triage-toolkit
+              uses: $/.github/actions/setup-triage-toolkit
               with:
                   token: ${{ secrets.BOT_TOKEN }}
 
@@ -327,26 +330,35 @@ jobs:
             cancel-in-progress: false
         # Untrusted events: label, dedup, and request missing info only.
         runs-on: ubuntu-latest
+        environment: triage-bot
         permissions:
             issues: write
             contents: read
             pull-requests: read
         steps:
             - name: Check out code
+              if: github.event_name != 'pull_request'
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Check out code (PR close)
+              if: github.event_name == 'pull_request'
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   persist-credentials: false
                   # PR close events default to PR merge ref; pin to main so bot runs trusted code.
-                  ref: ${{ github.event_name == 'pull_request' && 'main' || github.ref }}
+                  ref: main
 
             - name: Set up AI Agent Toolkit
-              uses: ./.github/actions/setup-triage-toolkit
+              uses: ./.github/actions/setup-triage-toolkit # zizmor: ignore[self-repository] must load from the explicit main checkout above rather than an unmerged PR ref
               with:
                   token: ${{ secrets.BOT_TOKEN }}
 
             - name: Run triage bot
               env:
                   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  OPENROUTER_API_KEY: ${{ secrets.TRIAGE_OPENROUTER_API_KEY }}
                   GOOGLE_API_KEY: ${{ secrets.TRIAGE_GOOGLE_API_KEY }}
                   GITHUB_EVENT_PATH: ${{ github.event_path }}
               run: |
@@ -373,7 +385,7 @@ jobs:
                   persist-credentials: false
 
             - name: Set up AI Agent Toolkit
-              uses: ./.github/actions/setup-triage-toolkit
+              uses: $/.github/actions/setup-triage-toolkit
               with:
                   token: ${{ secrets.BOT_TOKEN }}
 

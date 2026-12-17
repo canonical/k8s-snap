@@ -4,6 +4,7 @@ set -ex
 
 DIR=$(realpath "$(dirname "${0}")")
 export BUILD_SCRIPTS_DIR="${DIR}"
+# shellcheck source=lib.sh
 source "${DIR}/lib.sh"
 
 BUILD_DIRECTORY="${SNAPCRAFT_PART_BUILD:-${DIR}/.build}"

@@ -7,6 +7,7 @@ provisioned by a substrate harness (LXD, Juju, or Multipass).
 
 ```
 cd tests/integration
+tox -e unit                                         # test_util unit tests (no cluster/LXD)
 tox -e integration -- tests/<test_file.py>          # single file
 tox -e integration -- tests/ -k test_name           # by name
 tox -e lint                                         # check style
@@ -51,7 +52,6 @@ def test_something(...): ...
 | `tags.NIGHTLY` | `nightly` | nightly CI |
 | `tags.WEEKLY` | `weekly` | weekly CI |
 | `tags.CONFORMANCE` | `conformance_tests` | CNCF conformance |
-| `tags.PERFORMANCE` | `performance` | benchmark runs |
 | `tags.GPU` | `gpu` | GPU operator tests |
 | `tags.PROMOTE_CANDIDATE` | `beta_to_candidate` | channel promotion gate |
 | `tags.PROMOTE_STABLE` | `candidate_to_stable` | channel promotion gate |
@@ -104,6 +104,9 @@ For host architecture outside an instance context, use `platform.machine()`.
 
 Before writing a new helper, check `test_util/snap.py` and `test_util/util.py` — most common
 operations are already there.
+
+Unit tests for `test_util` helpers live in `tests/integration/unit_tests/` (run via `tox -e unit`),
+never under `tests/test_util/` where `e2e-tests.yaml` would collect them into the cluster matrix.
 
 ### `test_util/snap.py`
 

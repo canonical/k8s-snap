@@ -15,13 +15,18 @@ on:
     paths-ignore:
       - 'docs/**'
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
-  contents: read
+  contents: read # for actions/checkout to fetch code
+  actions: read # for gh run download to fetch artifacts
 
 jobs:
   build-snap:
     name: Build k8s-snap ${{ matrix.patch }} ${{ matrix.arch }}
-    uses: ./.github/workflows/build-snap.yaml
+    uses: $/.github/workflows/build-snap.yaml
     strategy:
       matrix:
         # e.g. strict - right now we only support the classic flavor
@@ -34,22 +39,26 @@ jobs:
   test-branches:
     name: Test Branch Management
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.8'
       - name: Install tox
-        uses: ./.github/actions/retry-command
+        uses: $/.github/actions/retry-command
         with:
           timeout_minutes: 5
           max_attempts: 5
           retry_wait_seconds: 5
-          command: sudo apt-get install -y tox
+          command: |
+            sudo apt-get update
+            sudo apt-get install -y tox
       - name: Extract Kubernetes versions
         id: versions
         env:
@@ -84,21 +93,27 @@ jobs:
     steps:
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.12'
       - name: Install tox
-        uses: ./.github/actions/retry-command
+        uses: $/.github/actions/retry-command
         with:
           timeout_minutes: 5
           max_attempts: 5
           retry_wait_seconds: 5
-          command: sudo apt-get install -y tox
-      - name: Lint
+          command: |
+            sudo apt-get update
+            sudo apt-get install -y tox
+      - name: Lint and unit tests
         run: |
           cd tests/integration && tox -e lint
+          tox -e unit
           cd ../../ci && tox -e lint
+          tox -e test
       - name: Bandit security scan
         run: |
           pip install --require-hashes -r ci/requirements-bandit.txt
@@ -106,6 +121,42 @@ jobs:
           cd ../../ci && tox -e bandit
           cd ..
           bandit -r build-scripts/ docs/tools/ -c pyproject.toml -lll
+
+  shell-lint:
+    name: Shell lint
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Ensure shellcheck is installed
+        uses: $/.github/actions/retry-command
+        with:
+          timeout_minutes: 5
+          max_attempts: 5
+          retry_wait_seconds: 5
+          command: |
+            if ! command -v shellcheck >/dev/null 2>&1; then
+              sudo apt-get update
+              sudo apt-get install -y shellcheck
+            fi
+            shellcheck --version
+      - name: Run shellcheck
+        run: |
+          files=()
+          while IFS= read -r -d '' f; do
+            [[ -f "$f" ]] || continue
+            if [[ "$f" == *.sh ]]; then
+              files+=("$f")
+            else
+              IFS= read -r first_line < "$f" || true
+              if [[ "$first_line" =~ ^#!.*(/|[[:space:]])(ba|da|a)?sh([[:space:]]|$) ]]; then
+                files+=("$f")
+              fi
+            fi
+          done < <(git ls-files -z k8s build-scripts hack snap/hooks)
+          shellcheck -x -P SCRIPTDIR "${files[@]}"
 
   # The bot's Python lives in canonical/k8s-ai-agent-toolkit and is tested
   # there. What this repository owns is the cluster helper, the workflow and
@@ -125,7 +176,7 @@ jobs:
       - name: Install dependencies
         # setup-python provides a clean interpreter, so the runner image's
         # system PyYAML is not on the path here.
-        run: pip install pyyaml==6.0.2
+        run: pip install --require-hashes -r ci/requirements-pyyaml.txt
       - name: Check hack/cluster-up.sh syntax
         run: bash -n hack/cluster-up.sh
       - name: Check triage YAML parses
@@ -194,35 +245,41 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       test-tags: ${{ steps.get-e2e-tags.outputs.test-tags }}
+      run-gpu: ${{ steps.get-e2e-tags.outputs.run-gpu }}
     needs: [build-snap, python-lint]
     steps:
       - name: Checking out repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           fetch-depth: 2
       - name: Get e2e test tags
         id: get-e2e-tags
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           tags="pull_request"
+          run_gpu="false"
           if [ "$EVENT_NAME" = "pull_request" ]; then
-            # Run all tests if there are test changes. In case of a PR, we'll
+            changed_files="$(git diff --name-only HEAD^1 HEAD)"
+            # Run all tests if there are test changes or on backports. In case of a PR, we'll
             # get a merge commit that includes all changes.
-            if git diff HEAD HEAD~1 --name-only | grep "tests/"; then
+            if printf '%s\n' "$changed_files" | grep -qE "^(snap/|k8s/|build-scripts/|tests/)" || echo "$BASE_REF" | grep -q "^release-"; then
               tags="up_to_weekly"
             fi
-            # Run all tests if there are any changes to the Kubernetes components / features.
-            if git diff HEAD HEAD~1 --name-only | grep "k8sd/features/.*/"; then
-              tags="up_to_weekly"
+            if printf '%s\n' "$changed_files" | grep -qE "^(tests/integration/(tests|templates)/gpu/|ci/testflinger-jobs/gpu/)"; then
+              run_gpu="true"
             fi
+          else
             # Run all tests on backports.
-            if echo "$BASE_REF" | grep "release-"; then
+            if echo "$REF_NAME" | grep -q "^release-"; then
               tags="up_to_weekly"
             fi
           fi
           echo "test-tags=$tags" >> "$GITHUB_OUTPUT"
+          echo "run-gpu=$run_gpu" >> "$GITHUB_OUTPUT"
   test-integration:
     name: Integration
     strategy:
@@ -230,27 +287,47 @@ jobs:
       matrix:
         arch: [amd64, arm64]
     needs: [build-snap, get-e2e-tags, python-lint]
-    uses: ./.github/workflows/e2e-tests.yaml
+    uses: $/.github/workflows/e2e-tests.yaml
     with:
       arch: ${{ matrix.arch }}
       os: ubuntu:24.04
       test-tags: ${{ needs.get-e2e-tags.outputs.test-tags }}
       artifact: k8s-${{ matrix.arch }}.snap
       test-collection-repo: ${{github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name || github.repository }}
-      test-collection-branch: ${{ github.head_ref }}
+      test-collection-branch: ${{ github.head_ref || github.ref_name }}
       parallel: true
-
+  run-testflinger-tests:
+    name: GPU Operator (Testflinger) - ${{ matrix.arch }}
+    needs: [build-snap, get-e2e-tags]
+    # Fork PRs lack Testflinger secrets; only run on PRs that modify the GPU test itself.
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.get-e2e-tags.outputs.run-gpu == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    uses: $/.github/workflows/testflinger-tests.yaml
+    with:
+      arch: ${{ matrix.arch }}
+      artifact: k8s-${{ matrix.arch }}.snap
+    secrets:
+      TESTFLINGER_USERNAME: ${{ secrets.TESTFLINGER_USERNAME }}
+      TESTFLINGER_PASSWORD: ${{ secrets.TESTFLINGER_PASSWORD }}
   security-scan:
     name: Security scan
     needs: build-snap
-    uses: ./.github/workflows/security-scan.yaml
+    uses: $/.github/workflows/security-scan.yaml
     with:
       artifact: ${{ needs.build-snap.outputs.snap-artifact }}
+      upload-sarif: false
     permissions:
       contents: read # for actions/checkout to fetch code
-      # security-events: write is required for github/codeql-action/upload-sarif to upload SARIF results
-      # This permission is necessary for security scanning functionality and cannot be reduced.
-      security-events: write
+      actions: read # for gh run download to fetch artifacts
+      # Required by the reusable security-scan.yaml job definition, even though
+      # SARIF upload to Code Scanning is handled separately by trivy-repo.yaml.
+      security-events: write # for github/codeql-action/upload-sarif to upload SARIF results
 
   get-charm-channel:
     name: Determine the charm channel
@@ -280,7 +357,7 @@ jobs:
         arch: [amd64]
       fail-fast: false
     needs: [build-snap, python-lint, get-charm-channel]
-    uses: ./.github/workflows/charm-e2e-tests.yaml
+    uses: $/.github/workflows/charm-e2e-tests.yaml
     secrets:
       CHARMCRAFT_AUTH: ${{ secrets.CHARMCRAFT_AUTH }}
     with:
