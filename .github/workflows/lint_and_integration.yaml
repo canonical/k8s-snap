@@ -293,8 +293,6 @@ jobs:
       os: ubuntu:24.04
       test-tags: ${{ needs.get-e2e-tags.outputs.test-tags }}
       artifact: k8s-${{ matrix.arch }}.snap
-      test-collection-repo: ${{github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name || github.repository }}
-      test-collection-branch: ${{ github.head_ref || github.ref_name }}
       parallel: true
   run-testflinger-tests:
     name: GPU Operator (Testflinger) - ${{ matrix.arch }}
