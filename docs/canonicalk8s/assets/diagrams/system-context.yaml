@@ -57,19 +57,13 @@ document:
             heading: K8s admin
             icon: Admin.svg
             label:
-              - Configures cluster
-              - and workloads
+              - Configures the cluster
+            sizing_w: hug
           - id: k8s_charm
             heading: K8s charm
             label:
-              - Automates cluster
-              - lifecycle
-          - id: k8s_user
-            heading: K8s user
-            icon: User.svg
-            label:
-              - Consumes hosted
-              - workloads
+              - Automates lifecycle
+            sizing_w: hug
       - id: focal_system
         direction: horizontal
         align: top-center
@@ -86,22 +80,29 @@ document:
           - id: load_balancer
             heading: Load balancer
             label:
-              - Offered by the substrate
-              - (cloud), replaceable
+              - From the substrate
+            sizing_w: hug
           - id: storage
             heading: Storage
             label:
-              - Offered by the substrate
-              - (cloud), replaceable
+              - From the substrate
+            sizing_w: hug
           - id: identity_management
             heading: Identity management
             label:
-              - Offered by the substrate
-              - (cloud), replaceable
+              - From the substrate
+            sizing_w: hug
           - id: external_datastore
             heading: External datastore
             label:
               - etcd
+            sizing_w: hug
+          - id: k8s_user
+            heading: K8s user
+            icon: User.svg
+            label:
+              - Consumes workloads
+            sizing_w: hug
 layout:
   engine: v3
   engines: {}
