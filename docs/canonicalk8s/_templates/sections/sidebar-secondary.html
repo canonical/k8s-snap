@@ -1,0 +1,37 @@
+{# Override of Ulwazi's sidebar-secondary.html that renders the `relatedlinks`
+   front matter through sphinx_related_links, which Ulwazi does not do itself.
+   The links are spliced into the local TOC just above the "Back to top" link,
+   which Ulwazi appends to the TOC markup. #}
+{%- set back_to_top = '<div class="p-top">' %}
+{%- set toc_html %}{% include "localtoc.html" %}{% endset %}
+{%- set related_html %}
+{%- if meta and meta.relatedlinks %}
+<li class="p-table-of-contents__item relatedlinks-section">
+    <h2 class="p-table-of-contents__header">Related links</h2>
+    <div class="relatedlinks">{{ related_links(meta.relatedlinks) }}</div>
+</li>
+{%- endif %}
+{%- endset %}
+<div class="l-docs__meta">
+    <div class="l-docs__sticky-container">
+        {%- if pagename != "search" and builder != "singlehtml" %}
+            <aside class="p-table-of-contents">
+                <div class="p-table-of-contents__section">
+                    <div class="p-toc-feedback-block">
+                        {% include "sections/feedback.html" %}
+                    </div>
+                    <h2 class="p-table-of-contents__header">On this page</h2>
+                    <nav class="p-table-of-contents__nav" aria-label="Table of contents">
+                        <ul class="p-table-of-contents__list p-list">
+                            {%- if back_to_top in toc_html %}
+                            {{ toc_html.replace(back_to_top, related_html ~ back_to_top) }}
+                            {%- else %}
+                            {{ toc_html }}{{ related_html }}
+                            {%- endif %}
+                        </ul>
+                    </nav>
+                </div>
+            </aside>
+        {%- endif %}
+    </div>
+</div>

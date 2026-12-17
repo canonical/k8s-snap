@@ -77,8 +77,6 @@ Understand how {{product}} documentation is created, hosted and maintained.
 Documentation <documentation.md>
 ```
 
----
-
 ## Other documentation types
 
 If you are just getting started, the [Getting started tutorial] guides you

@@ -84,8 +84,6 @@ Generate a report to help troubleshoot your cluster
 inspection-reports
 ```
 
----
-
 ## Other documentation types
 
 Alternatively, the [Getting started tutorial] guides you step-by-step through

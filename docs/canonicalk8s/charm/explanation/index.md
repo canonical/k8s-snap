@@ -66,8 +66,6 @@ Understand how security plays a vital role in Canonical Kubernetes.
 Security <security.md>
 ```
 
----
-
 ## Other documentation types
 
 If you have a specific goal, our [How-to guides] provide directions to help you

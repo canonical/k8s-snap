@@ -1,0 +1,38 @@
+/* Ulwazi ships no styling for the version directives (versionadded,
+   versionchanged, deprecated, versionremoved), so they render as plain text.
+   Restore the coloured left rule the previous theme used. Colours come from
+   the theme's own tokens, so light and dark modes both work. */
+div.versionadded,
+div.versionchanged,
+div.deprecated,
+div.versionremoved {
+  border-left: 0.1875rem solid;
+  border-radius: 0.125rem;
+  padding-left: 0.75rem;
+}
+
+div.versionadded {
+  border-color: var(--vf-color-border-positive);
+}
+
+div.versionchanged {
+  border-color: var(--vf-color-border-caution);
+}
+
+div.deprecated,
+div.versionremoved {
+  border-color: var(--vf-color-border-negative);
+}
+
+div.versionadded .versionmodified {
+  color: var(--vf-color-border-positive);
+}
+
+div.versionchanged .versionmodified {
+  color: var(--vf-color-border-caution);
+}
+
+div.deprecated .versionmodified,
+div.versionremoved .versionmodified {
+  color: var(--vf-color-border-negative);
+}

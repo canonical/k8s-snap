@@ -57,9 +57,6 @@ Understand how security plays a vital role in {{product}}.
 Security <security.md>
 ```
 
-
----
-
 ## Other documentation types
 
 If you have a specific goal our [How-to guides] have more in-depth

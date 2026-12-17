@@ -1,8 +1,27 @@
-/* Override sphinx-structured-toc separator color to Ubuntu orange */
-.domain-list > ul > li > ul > li {
-    border-left: 1px solid #E95420;
+/* Keep the sphinx-structured-toc separator Ubuntu orange in light and dark mode.
+   Ulwazi defaults to white in dark mode; see its structured-toc.css. */
+nav.domain-list,
+.is-dark nav.domain-list {
+    --ulwazi-structured-toc-separator-color: #E95420;
 }
 
-.domain-list > ul > li > ul > li:first-child {
-    border-left: none;
+/* Style the sidebar list that sphinx_related_links emits (see
+   _templates/sections/sidebar-secondary.html). */
+.relatedlinks ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.relatedlinks-section {
+    padding-top: 1rem;
+}
+
+/* Match the "On this page" links (.p-table-of-contents__link): 14px text with
+   0.25rem of vertical padding. */
+.relatedlinks a {
+    display: block;
+    font-size: .875rem;
+    overflow-wrap: anywhere;
+    padding: .25rem 0;
 }

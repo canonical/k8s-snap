@@ -76,8 +76,6 @@ Debug issues in your cluster.
 Troubleshooting <troubleshooting>
 ```
 
----
-
 ## Other documentation types
 
 Our Reference section is for when you need to check specific details or
