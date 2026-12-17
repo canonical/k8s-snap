@@ -1,0 +1,36 @@
+schema: 2
+document:
+  kind: sequence
+  title: Single machine upgrade controller calls k8sd endpoints
+  root:
+    id: page
+    children: []
+  sequence:
+    participants:
+      - id: controller
+        label:
+          - Single machine
+          - upgrade controller
+      - id: k8sd
+        label:
+          - k8sd on
+          - the machine
+    messages:
+      - id: refresh
+        from: controller
+        to: k8sd
+        label: '1. k8sd API: /snap/refresh'
+      - id: refresh_status
+        from: controller
+        to: k8sd
+        label:
+          - '2. k8sd API:'
+          - /snap/refresh-status,
+          - until the refresh finishes
+      - id: status
+        from: k8sd
+        to: controller
+        label: 3. Refresh status
+layout:
+  engine: sequence
+  engines: {}

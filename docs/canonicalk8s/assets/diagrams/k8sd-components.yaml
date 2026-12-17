@@ -1,0 +1,115 @@
+schema: 2
+document:
+  kind: frame
+  title: K8sd internal components and interactions
+  arrows:
+    - source: k8s_admin
+      target: cli
+      label: Configures cluster
+    - source: cli
+      target: api
+      label: Maps to REST calls
+    - source: k8s_charm
+      target: api
+      label:
+        - Orchestrates
+        - lifecycle
+    - source: api
+      target: cluster_management
+      label: Drives
+    - source: cluster_management
+      target: cluster_datastore
+      label: Keeps state in
+    - source: cluster_management
+      target: runtime
+      label: Configures
+    - source: cluster_management
+      target: core_components
+      label: Configures
+    - source: core_components
+      target: k8s_datastore
+      label: Keeps state in
+  root:
+    id: page
+    padding: 24
+    direction: vertical
+    align: top-left
+    children:
+      - id: upper_band
+        direction: horizontal
+        align: top-left
+        children:
+          - id: k8sd_col
+            direction: vertical
+            align: top-left
+            children:
+              - id: admin_wrap
+                direction: horizontal
+                align: top-left
+                children:
+                  - id: k8s_admin
+                    heading: K8s admin
+                    icon: Admin.svg
+                    label:
+                      - Root user on
+                      - cluster node
+              - id: k8sd
+                level: 2
+                heading: K8sd
+                direction: vertical
+                align: top-left
+                children:
+                  - id: cli
+                    heading: CLI
+                    label:
+                      - Root-only command-line
+                      - interface
+                  - id: api
+                    heading: HTTP API
+                    label:
+                      - REST interface driving
+                      - cluster operations
+                  - id: cluster_management
+                    heading: Cluster management
+                    label:
+                      - Microcluster and k8sd controllers
+                      - Services, DNS, CNI, ingress,
+                      - gateway, LB, storage, metrics
+          - id: charm_col
+            direction: vertical
+            align: top-left
+            children:
+              - id: k8s_charm
+                heading: K8s charm
+                label:
+                  - Orchestrates Juju
+                  - cluster lifecycle
+      - id: lower_band
+        direction: horizontal
+        align: top-left
+        children:
+          - id: cluster_datastore
+            heading: Cluster datastore
+            label:
+              - Dqlite via Microcluster
+              - for cluster config
+          - id: runtime
+            heading: Container runtime
+            label:
+              - containerd and runc
+          - id: core_col
+            direction: vertical
+            align: top-left
+            children:
+              - id: core_components
+                heading: Kubernetes core components
+                label:
+                  - API server, kubelet, kube-proxy,
+                  - scheduler, controllers
+              - id: k8s_datastore
+                heading: Kubernetes datastore
+                label:
+                  - etcd for cluster state
+layout:
+  engine: v3
+  engines: {}

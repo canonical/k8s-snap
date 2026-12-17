@@ -18,7 +18,9 @@ current design of {{product}}, following the [C4 model].
 This overview of {{product}} demonstrates the interactions of
 Kubernetes with users and with other systems.
 
-![cluster5][]
+```{figure} /assets/diagrams/system-context.svg
+   :alt: The K8s admin, K8s user and the K8s charm use the K8s snap distribution, which integrates with an external load balancer, storage, identity management and datastore.
+```
 
 Two actors interact with the Kubernetes snap:
 
@@ -59,7 +61,9 @@ datastore installation such as the use of an external `etcd`.
 
 Looking more closely at what is contained within the K8s snap itself:
 
-![cluster1][]
+```{figure} /assets/diagrams/k8s-snap-containers.svg
+   :alt: Inside the k8s snap, k8sd configures the Kubernetes core components and container runtime and stores its configuration in the Dqlite cluster datastore. Core components keep cluster state in etcd, which an external datastore can replace, and use containerd to run hosted workloads that K8s users access via NodePort, Ingress, or a load balancer.
+```
 
 The `k8s` snap distribution includes the following:
 
@@ -82,7 +86,9 @@ functionality via CLIs and APIs.
 K8sd is the component that implements and exposes the operations functionality
 needed for managing the Kubernetes cluster.
 
-![cluster2][]
+```{figure} /assets/diagrams/k8sd-components.svg
+   :alt: K8sd exposes a CLI and an HTTP API on top of its cluster manager, which configures the container runtime and Kubernetes core components and keeps state in the cluster datastore.
+```
 
 At the core of the `k8sd` functionality we have the cluster manager that is
 responsible for configuring the services, workloads and features we deem
@@ -114,7 +120,9 @@ programmatically drive the Kubernetes cluster.
 Canonical Kubernetes charms encompass two primary components: the [`k8s` charm][K8s
 charm] and the [`k8s-worker` charm][K8s-worker charm].
 
-![cluster4][]
+```{figure} /assets/diagrams/charms.svg
+   :alt: The administrator uses the Juju client and controller to manage the k8s and k8s-worker charms, which share relation databags and drive k8sd in the k8s snap through the K8sd API manager.
+```
 
 Charms are instantiated on a machine as a Juju unit, and a collection of units
 constitutes an application. Both `k8s` and `k8s-worker` units are responsible
@@ -145,13 +153,6 @@ enabling integrations such as connectivity with an external `etcd` datastore
 and the sharing of observability data with the [`Canonical Observability Stack
 (COS)`][COS docs]. This modular and integrated approach facilitates a robust
 and flexible {{product}} deployment managed through Juju.
-
-<!-- IMAGES -->
-
-[cluster1]: https://assets.ubuntu.com/v1/77231bb7-k8s_snap_context_view.svg
-[cluster2]: https://assets.ubuntu.com/v1/71934f15-k8sd.svg
-[cluster4]: https://assets.ubuntu.com/v1/53a083a9-charms.svg
-[cluster5]: https://assets.ubuntu.com/v1/bcfe150f-overview.svg
 
 <!-- LINKS -->
 [C4 model]:           https://c4model.com/

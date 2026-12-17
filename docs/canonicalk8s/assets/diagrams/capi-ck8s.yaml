@@ -1,0 +1,184 @@
+schema: 2
+document:
+  kind: frame
+  title: Cluster API and Canonical Kubernetes architecture
+  arrows:
+    - id: cabpck_generates_ca
+      source: cabpck
+      target: ca
+      label: Generate CA
+      style: dashed
+    - id: cabpck_generates_join_token
+      source: cabpck
+      target: join_token
+      label: Generate join token
+      style: dashed
+    - id: cabpck_bootstrap_secret
+      source: cabpck
+      target: capi_machine
+      label: Bootstrap secret
+    - id: ca_to_cacpck
+      source: ca
+      target: cacpck
+    - id: cacpck_to_kubeconfig
+      source: cacpck
+      target: kubeconfig
+    - id: capi_machine_to_infra
+      source: capi_machine
+      target: infra_provider
+    - id: infra_to_cp_vms
+      source: infra_provider
+      target: cp_vms
+    - id: infra_to_worker_vms
+      source: infra_provider
+      target: worker_vms
+    - id: infra_to_cluster_ep
+      source: infra_provider
+      target: cluster_endpoint
+    - id: cabpck_delivers_cloud_init
+      source: cabpck
+      target: workload_cluster
+      label:
+        - Deliver
+        - cloud-init
+      style: dashed
+    - id: cluster_ep_to_cacpck
+      source: cluster_endpoint
+      target: cacpck
+    - id: kubeconfig_to_user
+      source: kubeconfig
+      target: cluster_admin
+      label: clusterctl get config
+    - id: user_to_cluster_ep
+      source: cluster_admin
+      target: cluster_endpoint
+      label: Talks to
+      style: dashed
+  root:
+    id: page
+    padding: 24
+    direction: vertical
+    sizing_w: hug
+    sizing_h: hug
+    align: top-left
+    children:
+      - id: management_cluster
+        level: 2
+        heading: Bootstrap (management) cluster
+        direction: horizontal
+        sizing_w: hug
+        align: top-left
+        children:
+          - id: left_and_mid
+            direction: vertical
+            sizing_w: hug
+            align: top-right
+            children:
+              - id: left_two_cols
+                direction: horizontal
+                sizing_w: hug
+                align: center-left
+                children:
+                  - id: cabpck
+                    sizing_w: hug
+                    variant: highlight-orange
+                    heading: CABPCK
+                    label:
+                      - Cluster API
+                      - Bootstrap Provider
+                  - id: mgmt_secrets
+                    direction: vertical
+                    sizing_w: fixed
+                    children:
+                      - id: ca
+                        sizing_w: fill
+                        heading: CA
+                        label:
+                          - Certificate secret
+                      - id: join_token
+                        sizing_w: fill
+                        heading: Join token
+                        label:
+                          - Bootstrap token secret
+                      - id: capi_machine
+                        sizing_w: fill
+                        heading: CAPI Machine
+                        label:
+                          - Canonical Kubernetes
+                          - configuration
+                    width: 288
+              - id: infra_provider
+                sizing_w: fixed
+                heading: Infrastructure provider
+                label:
+                  - Provisions VMs and network
+                width: 288
+          - id: mgmt_cp
+            direction: vertical
+            sizing_w: fixed
+            children:
+              - id: cacpck
+                sizing_w: fill
+                variant: highlight-orange
+                heading: CACPCK
+                label:
+                  - Cluster API Control
+                  - Plane Provider
+              - id: kubeconfig
+                sizing_w: fill
+                heading: kubeconfig
+                label:
+                  - Cluster access secret
+            width: 256
+      - id: lower_tier
+        direction: horizontal
+        sizing_w: hug
+        align: top-left
+        children:
+          - id: workload_cluster
+            level: 2
+            heading: Provisioned (workload) cluster
+            direction: horizontal
+            sizing_w: hug
+            children:
+              - id: cp_vms
+                sizing_w: hug
+                heading: Control plane nodes
+                label:
+                  - VM 1 … VM 3
+              - id: worker_vms
+                sizing_w: hug
+                heading: Worker nodes
+                label:
+                  - VM 4 … VM N
+          - id: cluster_endpoint
+            level: 2
+            sizing_w: fixed
+            heading: Cluster endpoint
+            label:
+              - Workload cluster API VIP
+            width: 288
+          - id: cluster_admin
+            level: 2
+            sizing_w: fixed
+            heading: Cluster admin
+            icon: Admin.svg
+            label:
+              - Manages the
+              - workload cluster
+            width: 232
+      - id: legend
+        component: line-legend
+        align_labels_to: cp_vms
+        entries:
+          - id: solid_flow
+            label: CAPI reconciliation and API flow
+            style: solid
+          - id: dashed_flow
+            label: Secret generation, cloud-init, and user access
+            style: dashed
+layout:
+  engine: v3
+  engines:
+    v3:
+      options: {}
