@@ -97,7 +97,7 @@ in-place upgrade. The following diagram shows the flow of the in-place
 upgrade of a single machine:
 
 ```{figure} /assets/diagrams/in-place-upgrade-single-machine.svg
-   :alt: The admin annotates the Machine object with upgrade-to. The single machine upgrade controller sets status in-progress, upgrades the actual machine, and once it succeeds annotates the Machine with status done and the release.
+   :alt: The admin annotates the Machine object with upgrade-to. The single machine upgrade controller sets status in-progress, upgrades the actual machine, and once it succeeds annotates the Machine with status done and the release, which the admin then reads.
 ```
 
 ### Machine Upgrade Process
@@ -128,7 +128,7 @@ to the orchestrator by the single machine upgrader via annotations.
 The illustrated flow of orchestrated in-place upgrades:
 
 ```{figure} /assets/diagrams/in-place-upgrade-orchestrated.svg
-   :alt: The admin annotates the MachineDeployment with upgrade-to. The orchestrated upgrade controller annotates each owned machine with upgrade-to, one at a time, waits for status done and the release, then annotates the MachineDeployment with status done and the release.
+   :alt: The admin annotates the MachineDeployment with upgrade-to. The orchestrated upgrade controller annotates each owned machine with upgrade-to, one at a time, waits for status done and the release, then annotates the MachineDeployment with status done and the release, which the admin then reads.
 ```
 
 <!-- LINKS -->

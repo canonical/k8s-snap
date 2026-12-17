@@ -25,26 +25,32 @@ document:
         from: admin
         to: deployment
         label:
-          - "1. Annotates"
-          - "upgrade-to: <release>"
+          - 1. Annotates
+          - 'upgrade-to: <release>'
       - id: annotate_machine
         from: controller
         to: machine
         label:
-          - "2. Annotates"
-          - "upgrade-to: <release>"
+          - 2. Annotates
+          - 'upgrade-to: <release>'
       - id: machine_done
         from: machine
         to: controller
         label:
-          - "3. status: done,"
-          - "release: <release>"
+          - '3. status: done,'
+          - 'release: <release>'
       - id: annotate_done
         from: controller
         to: deployment
         label:
-          - "4. Annotates status: done,"
-          - "release: <release>"
+          - '4. Annotates status: done,'
+          - 'release: <release>'
+      - id: read_status
+        from: admin
+        to: deployment
+        label:
+          - 5. Reads status
+          - and release
     groups:
       - id: one_by_one
         label: For each machine, one at a time

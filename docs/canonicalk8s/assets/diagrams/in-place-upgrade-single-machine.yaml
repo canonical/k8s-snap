@@ -27,14 +27,14 @@ document:
         from: admin
         to: machine
         label:
-          - "1. Annotates"
-          - "upgrade-to: <release>"
+          - 1. Annotates
+          - 'upgrade-to: <release>'
       - id: annotate_in_progress
         from: controller
         to: machine
         label:
-          - "2. Annotates"
-          - "status: in-progress"
+          - 2. Annotates
+          - 'status: in-progress'
       - id: upgrade
         from: controller
         to: node
@@ -47,8 +47,14 @@ document:
         from: controller
         to: machine
         label:
-          - "5. Annotates status: done,"
-          - "release: <release>"
+          - '5. Annotates status: done,'
+          - 'release: <release>'
+      - id: read_status
+        from: admin
+        to: machine
+        label:
+          - 6. Reads status
+          - and release
 layout:
   engine: sequence
   engines: {}
