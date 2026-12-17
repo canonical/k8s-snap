@@ -108,7 +108,7 @@ interact with the cluster. The single machine upgrader calls the
 process while checking `/snap/refresh-status` periodically. 
 
 ```{figure} /assets/diagrams/in-place-upgrade-k8sd-call.svg
-   :alt: The single machine upgrade controller sends POST /snap/refresh to k8sd on the machine, then polls GET /snap/refresh-status until k8sd returns the status.
+   :alt: The single machine upgrade controller calls the /snap/refresh endpoint of k8sd on the machine, then polls the /snap/refresh-status endpoint until the refresh finishes.
 ```
 
 ### In-place upgrades on large workload clusters
