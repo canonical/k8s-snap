@@ -33,7 +33,9 @@ jobs:
       default-runner: ${{ matrix.runner }}
       runner-tags: "{}"
       test-tags: "up_to_weekly"
-      max-parallel: 10
+      # All jobs share one self-hosted box; 10-way parallelism starves bootstrap/join
+      # past k8sd's kube-apiserver readiness deadline (2026-12-16/17 weekly runs).
+      max-parallel: 5
       skip-artifacts: true
       extra-test-env: "TEST_REQUIRE_FIPS=1,TEST_VERSION_UPGRADE_MIN_RELEASE=1.34"
 
