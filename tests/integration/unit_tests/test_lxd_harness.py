@@ -201,12 +201,12 @@ def test_lxd_launch_delete_timeout_aborts_retry(mock_run, _mock_sleep):
 @patch("subprocess.run")
 def test_lxd_init_preloads_remote_image_into_local_store(mock_run, _mock_sleep):
     def side_effect(cmd, **kwargs):
-        if cmd[:3] == ["lxc", "image", "show"]:
+        if cmd[:2] == ["lxc", "query"]:
             raise subprocess.CalledProcessError(
                 returncode=1,
                 cmd=cmd,
                 output=b"",
-                stderr=b'Error: Failed fetching fingerprint "ubuntu-22.04": not found\n',
+                stderr=b'Error: The alias "ubuntu-22.04" does not exist\n',
             )
         return subprocess.CompletedProcess(
             args=cmd, returncode=0, stdout=b"", stderr=b""
@@ -217,10 +217,14 @@ def test_lxd_init_preloads_remote_image_into_local_store(mock_run, _mock_sleep):
     with patch("test_util.config.LXD_IMAGE", "ubuntu:22.04"):
         harness = LXDHarness()
 
-    show_calls = [
-        c for c in mock_run.call_args_list if c.args[0][:3] == ["lxc", "image", "show"]
+    query_calls = [
+        c for c in mock_run.call_args_list if c.args[0][:2] == ["lxc", "query"]
     ]
-    assert show_calls[0].args[0] == ["lxc", "image", "show", "ubuntu-22.04"]
+    assert query_calls[0].args[0] == [
+        "lxc",
+        "query",
+        "/1.0/images/aliases/ubuntu-22.04",
+    ]
     copy_calls = [
         c for c in mock_run.call_args_list if c.args[0][:3] == ["lxc", "image", "copy"]
     ]
@@ -257,11 +261,15 @@ def test_lxd_init_reuses_local_image_alias_without_copying(mock_run, _mock_sleep
         harness = LXDHarness()
 
     assert harness.image == "local:ubuntu-22.04"
-    show_calls = [
-        c for c in mock_run.call_args_list if c.args[0][:3] == ["lxc", "image", "show"]
+    query_calls = [
+        c for c in mock_run.call_args_list if c.args[0][:2] == ["lxc", "query"]
     ]
-    assert show_calls[0].args[0] == ["lxc", "image", "show", "ubuntu-22.04"]
-    assert show_calls[0].kwargs.get("timeout") == 60
+    assert query_calls[0].args[0] == [
+        "lxc",
+        "query",
+        "/1.0/images/aliases/ubuntu-22.04",
+    ]
+    assert query_calls[0].kwargs.get("timeout") == 60
     assert not any(
         c.args[0][:3] == ["lxc", "image", "copy"] for c in mock_run.call_args_list
     )
@@ -274,12 +282,12 @@ def test_lxd_init_retries_image_copy_on_transient_failure(mock_run, _mock_sleep)
 
     def side_effect(cmd, **kwargs):
         nonlocal copy_attempts
-        if cmd[:3] == ["lxc", "image", "show"]:
+        if cmd[:2] == ["lxc", "query"]:
             raise subprocess.CalledProcessError(
                 returncode=1,
                 cmd=cmd,
                 output=b"",
-                stderr=b'Error: Failed fetching fingerprint "ubuntu-22.04": not found\n',
+                stderr=b"Error: The alias does not exist\n",
             )
         if cmd[:3] == ["lxc", "image", "copy"]:
             copy_attempts += 1
@@ -302,9 +310,9 @@ def test_lxd_init_retries_image_copy_on_transient_failure(mock_run, _mock_sleep)
 
 @patch("time.sleep")
 @patch("subprocess.run")
-def test_lxd_init_propagates_probe_errors_other_than_not_found(mock_run, _mock_sleep):
+def test_lxd_init_treats_any_probe_error_as_missing_image(mock_run, _mock_sleep):
     def side_effect(cmd, **kwargs):
-        if cmd[:3] == ["lxc", "image", "show"]:
+        if cmd[:2] == ["lxc", "query"]:
             raise subprocess.CalledProcessError(
                 returncode=1, cmd=cmd, output=b"", stderr=b"Error: Permission denied\n"
             )
@@ -315,13 +323,13 @@ def test_lxd_init_propagates_probe_errors_other_than_not_found(mock_run, _mock_s
     mock_run.side_effect = side_effect
 
     with patch("test_util.config.LXD_IMAGE", "ubuntu:22.04"):
-        with pytest.raises(subprocess.CalledProcessError) as exc_info:
-            LXDHarness()
+        harness = LXDHarness()
 
-    assert b"Permission denied" in exc_info.value.stderr
-    assert not any(
-        c.args[0][:3] == ["lxc", "image", "copy"] for c in mock_run.call_args_list
-    )
+    assert harness.image == "local:ubuntu-22.04"
+    copy_calls = [
+        c for c in mock_run.call_args_list if c.args[0][:3] == ["lxc", "image", "copy"]
+    ]
+    assert len(copy_calls) == 1
 
 
 @pytest.mark.parametrize("image", ["22.04", "local:22.04"])

@@ -7,6 +7,7 @@ import shlex
 import subprocess
 from pathlib import Path
 from typing import List
+from urllib.parse import quote
 
 from test_util import config
 from test_util.harness import Harness, HarnessError, Instance
@@ -239,18 +240,17 @@ class LXDHarness(Harness):
 
     def _local_image_alias_exists(self, alias: str) -> bool:
         """Check the local image store for an image with this alias."""
+        # Any query failure counts as absent; a broken daemon aborts init
+        # earlier, during profile setup on the same daemon.
         try:
-            run(["lxc", "image", "show", alias], capture_output=True, timeout=60)
-        except subprocess.CalledProcessError as e:
-            stderr = (
-                e.stderr.decode(errors="replace")
-                if isinstance(e.stderr, bytes)
-                else e.stderr or ""
+            run(
+                ["lxc", "query", f"/1.0/images/aliases/{quote(alias, safe='')}"],
+                capture_output=True,
+                timeout=60,
             )
-            if "not found" in stderr:
-                LOG.debug("No local image for alias %s yet", alias)
-                return False
-            raise
+        except subprocess.CalledProcessError:
+            LOG.debug("No local image for alias %s yet", alias)
+            return False
         return True
 
     def _delete_instance_if_exists(self, instance_id: str) -> None:
