@@ -122,7 +122,7 @@ jobs:
           category: trivy-snap-scan${{ inputs.checkout-ref && format('/{0}', inputs.checkout-ref) || '' }}
       - name: Send vulnerability records
         if: ${{ inputs.upload-reports-to-jira == true }}
-        uses: canonical/k8s-workflows/.github/actions/send-cve-reports@03b536d75aebd6b3701178b978532b6fcbccf9c1 # main
+        uses: canonical/k8s-workflows/.github/actions/send-cve-reports@16ec408b5d4a47cee006efcc986e7dfe367a3b3e # main
         with:
           reports: "./.trivy/sarifs/trivy-k8s-repo-scan--results.sarif,./.trivy/sarifs/snap.sarif"
           jira-url: ${{ secrets.CVE_JIRA_WEBHOOK_URL }}
