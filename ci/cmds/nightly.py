@@ -19,7 +19,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 # e2e-tests.yaml jobs render as "<caller> (<os>, <arch>, <channel>) / <job>".
 # GitHub clips auto-generated matrix labels, so callers with extra matrix keys
 # embed the trio in the job name instead.
-_MATRIX_LABEL_RE = re.compile(r"^(?:.+?) \(([^,]+),\s*([^,]+),\s*([^,)]+)")
+_MATRIX_LABEL_RE = re.compile(r"^(.+?) \(([^,]+),\s*([^,]+),\s*([^,)]+)")
 _PREPARE_ENV_JOB = "Prepare Environment"
 _IGNORED_TEST_NAMES = {_PREPARE_ENV_JOB, "run-tests", "matrix.test"}
 # Conclusions that do not indicate a failed Prepare Environment job.
@@ -141,16 +141,16 @@ def list_run_jobs(api_url: str, repo: str, run_id: str, token: str) -> List[dict
     return jobs
 
 
-def _parse_integration_job(name: str) -> Optional[Tuple[str, str, str, str]]:
-    """Parse an integration workflow job name into (os, arch, channel, job_name)."""
+def _parse_integration_job(name: str) -> Optional[Tuple[str, str, str, str, str]]:
+    """Parse an integration workflow job name into (caller, os, arch, channel, job_name)."""
     label, sep, job_name = name.partition(" / ")
     if not sep:
         return None
     m = _MATRIX_LABEL_RE.match(label)
     if not m:
         return None
-    os_name, arch, channel = (part.strip() for part in m.groups())
-    return os_name, arch, channel, job_name
+    caller, os_name, arch, channel = (part.strip() for part in m.groups())
+    return caller, os_name, arch, channel, job_name
 
 
 def _job_attempt(job: dict) -> int:
@@ -201,10 +201,11 @@ def collect_job_results(
 
     Collects completed, non-skipped integration test jobs and surfaces failed
     Prepare Environment jobs when a cell has no test results from the same or
-    later run attempt.
+    later run attempt. Cells are keyed by the calling job, so two e2e callers
+    covering the same (os, arch, channel) keep separate results.
     """
-    test_jobs: Dict[Tuple[str, str, str, str], dict] = {}
-    prepare_jobs: Dict[Tuple[str, str, str], dict] = {}
+    test_jobs: Dict[Tuple[str, str, str, str, str], dict] = {}
+    prepare_jobs: Dict[Tuple[str, str, str, str], dict] = {}
 
     for job in jobs:
         if job.get("status") != "completed":
@@ -212,11 +213,11 @@ def collect_job_results(
         parsed = _parse_integration_job(job.get("name", ""))
         if not parsed:
             continue
-        os_name, arch, channel, job_name = parsed
+        caller, os_name, arch, channel, job_name = parsed
         conclusion = job.get("conclusion")
 
         if job_name == _PREPARE_ENV_JOB:
-            cell = (os_name, arch, channel)
+            cell = (caller, os_name, arch, channel)
             if cell not in prepare_jobs or _job_order(job) > _job_order(
                 prepare_jobs[cell]
             ):
@@ -228,33 +229,33 @@ def collect_job_results(
         if job_name in _IGNORED_TEST_NAMES or "${{" in job_name:
             continue
 
-        key = (os_name, arch, channel, job_name)
+        key = (caller, os_name, arch, channel, job_name)
         if key not in test_jobs or _job_order(job) > _job_order(test_jobs[key]):
             test_jobs[key] = job
 
     records: List[dict] = []
     # Track cells whose latest Prepare Environment failed and supersedes older tests.
-    failed_prepare_cells: Dict[Tuple[str, str, str], dict] = {}
+    failed_prepare_cells: Dict[Tuple[str, str, str, str], dict] = {}
     for cell, prep_job in prepare_jobs.items():
         if prep_job.get("conclusion") in _PREPARE_NON_FAILURE_CONCLUSIONS:
             continue
         prep_attempt = _job_attempt(prep_job)
-        cell_test_jobs = [job for key, job in test_jobs.items() if key[:3] == cell]
+        cell_test_jobs = [job for key, job in test_jobs.items() if key[:4] == cell]
         if not cell_test_jobs or all(
             _job_attempt(job) < prep_attempt for job in cell_test_jobs
         ):
             failed_prepare_cells[cell] = prep_job
 
     for key, job in test_jobs.items():
-        if key[:3] in failed_prepare_cells:
+        if key[:4] in failed_prepare_cells:
             continue
-        os_name, arch, channel, test = key
+        os_name, arch, channel, test = key[1:]
         records.append(_build_job_record(os_name, arch, channel, test, job, run_url))
 
-    for (os_name, arch, channel), prep_job in failed_prepare_cells.items():
+    for cell, prep_job in failed_prepare_cells.items():
         records.append(
             _build_job_record(
-                os_name, arch, channel, _PREPARE_ENV_JOB, prep_job, run_url
+                cell[1], cell[2], cell[3], _PREPARE_ENV_JOB, prep_job, run_url
             )
         )
 

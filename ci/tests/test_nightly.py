@@ -364,6 +364,70 @@ class CollectJobResultsTests(unittest.TestCase):
             ),
         )
 
+    def test_keeps_both_callers_results_on_a_shared_cell(self):
+        jobs = [
+            _job(
+                "Integration tests on FIPS machine (ubuntu:22.04, amd64, latest/edge)"
+                " / tests/test_dns.py::test_dns",
+                job_id=1,
+                conclusion="failure",
+                html_url="https://github.com/canonical/k8s-snap/actions/runs/1/job/10",
+            ),
+            _job(
+                "Weekly LXD integration tests (ubuntu:22.04, amd64, latest/edge)"
+                " / tests/test_dns.py::test_dns",
+                job_id=2,
+                conclusion="success",
+                html_url="https://github.com/canonical/k8s-snap/actions/runs/1/job/11",
+            ),
+        ]
+
+        out = nightly.collect_job_results(jobs)
+        self.assertEqual(
+            {(r["status"], r["run_url"]) for r in out},
+            {
+                (
+                    "failure",
+                    "https://github.com/canonical/k8s-snap/actions/runs/1/job/10",
+                ),
+                (
+                    "success",
+                    "https://github.com/canonical/k8s-snap/actions/runs/1/job/11",
+                ),
+            },
+        )
+
+    def test_failed_prepare_of_one_caller_does_not_hide_the_other(self):
+        jobs = [
+            _job(
+                "Integration tests on FIPS machine (ubuntu:22.04, amd64, latest/edge)"
+                " / Prepare Environment",
+                job_id=1,
+                conclusion="failure",
+            ),
+            _job(
+                "Weekly LXD integration tests (ubuntu:22.04, amd64, latest/edge)"
+                " / Prepare Environment",
+                job_id=2,
+                conclusion="success",
+            ),
+            _job(
+                "Weekly LXD integration tests (ubuntu:22.04, amd64, latest/edge)"
+                " / tests/test_dns.py::test_dns",
+                job_id=3,
+                conclusion="success",
+            ),
+        ]
+
+        out = nightly.collect_job_results(jobs)
+        self.assertEqual(
+            {r["test"]: r["status"] for r in out},
+            {
+                "tests/test_dns.py::test_dns": "success",
+                "Prepare Environment": "failure",
+            },
+        )
+
     def test_falls_back_to_job_html_url_when_run_url_omitted(self):
         job_url = "https://github.com/canonical/k8s-snap/actions/runs/99/job/55"
         out = nightly.collect_job_results(
