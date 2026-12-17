@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   test-on-fips:
-    name: Integration tests on FIPS machine
+    name: Integration tests on FIPS machine (${{ matrix.os }}, ${{ matrix.arch }}, ${{ matrix.channel }})
     strategy:
       fail-fast: false
       matrix:
@@ -38,7 +38,7 @@ jobs:
       extra-test-env: "TEST_REQUIRE_FIPS=1,TEST_VERSION_UPGRADE_MIN_RELEASE=1.34"
 
   test-disa-stig:
-    name: Integration tests on DISA-STIG machine
+    name: Integration tests on DISA-STIG machine (${{ matrix.os }}, ${{ matrix.arch }}, ${{ matrix.channel }})
     strategy:
       fail-fast: false
       matrix:
@@ -59,7 +59,7 @@ jobs:
       UBUNTU_PRO_TOKEN: ${{ secrets.UBUNTU_PRO_TOKEN }}
 
   test-weekly:
-    name: Weekly LXD integration tests
+    name: Weekly LXD integration tests (${{ matrix.os }}, ${{ matrix.arch }}, ${{ matrix.channel }})
     strategy:
       fail-fast: false
       matrix:
@@ -96,7 +96,7 @@ jobs:
           echo "docs-branches=$docs_branches" >> "$GITHUB_OUTPUT"
 
   cncf:
-    name: CNCF conformance test
+    name: CNCF conformance test (${{ matrix.os }}, ${{ matrix.arch }}, ${{ matrix.channel }})
     needs: [select-releases]
     strategy:
       fail-fast: false
@@ -139,52 +139,94 @@ jobs:
       TESTFLINGER_USERNAME: ${{ secrets.TESTFLINGER_USERNAME }}
       TESTFLINGER_PASSWORD: ${{ secrets.TESTFLINGER_PASSWORD }}
 
+  collect-results:
+    name: Collect integration test results
+    # ci/cmds/nightly.py parses "<job name> (<os>, <arch>, <channel>) / <test>" display names.
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    needs: [test-on-fips, test-disa-stig, test-weekly, cncf]
+    steps:
+      - name: Check out code
+        timeout-minutes: 10
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Setup Python
+        timeout-minutes: 5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - name: Install tox
+        uses: $/.github/actions/retry-command
+        with:
+          timeout_minutes: 5
+          max_attempts: 5
+          retry_wait_seconds: 5
+          command: |
+            sudo apt-get update
+            sudo apt-get install -y tox
+      - name: Collect integration test results
+        timeout-minutes: 10
+        working-directory: ci/
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          tox -e k8s-ci -- nightly collect-results \
+            --output "$GITHUB_WORKSPACE/aggregated-results.json"
+      - name: Upload aggregated results
+        timeout-minutes: 3
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: aggregated-results
+          path: aggregated-results.json
+
   Mattermost:
     name: Notify Mattermost
     # Notify on success or failure but only if the event is a scheduled run.
     # We don't want to ping people of failed PRs.
     if: ${{ always() && github.event_name == 'schedule' }}
-    # Note: Update results check below if you change the "needs" list.
-    needs: [test-on-fips, test-disa-stig, test-weekly, select-releases, cncf, docs, test-gpu]
+    needs: [test-on-fips, test-disa-stig, test-weekly, select-releases, cncf, docs, test-gpu, collect-results]
     runs-on: ubuntu-latest
     steps:
-      - name: Set current formatted date as env variable
-        run: echo "FORMATTED_DATE=$(date +'%d/%m/%Y')" >> $GITHUB_ENV
-      - name: Test results
-        env:
-          NEEDS_JSON: ${{ toJson(needs) }}
-        run: |
-         RESULTS=$(echo "$NEEDS_JSON" | jq -c '[.[] | .result]')
-
-         if echo $RESULTS | jq -e 'all(. == "success")'; then
-           echo "RESULT=success" >> $GITHUB_ENV
-         else
-           echo "RESULT=failure" >> $GITHUB_ENV
-         fi
-      - name: Generate Mattermost Message
-        env:
-          SERVER_URL: ${{ github.server_url }}
-          REPOSITORY: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-        run: |
-         RUN_LINK="${SERVER_URL}/${REPOSITORY}/actions/runs/${RUN_ID}"
-         if [[ "$RESULT" == "success" ]]; then
-           echo "MM_TEXT=:white_check_mark: *Success!* CI completed successfully. [View Run](${RUN_LINK})" >> $GITHUB_ENV
-         else
-           echo "MM_TEXT=:x: *Failure!* CI failed, @k8s-engineers please fix ASAP. [View Run](${RUN_LINK})" >> $GITHUB_ENV
-         fi
-      - name: Notify Mattermost
-        uses: mattermost/action-mattermost-notify@ae31bb6f9e26a54336e79696f108a2c91cf55b4e # master
+      - name: Check out code
+        timeout-minutes: 10
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          MATTERMOST_WEBHOOK_URL: ${{ secrets.MATTERMOST_BOT_WEBHOOK_URL }}
-          PAYLOAD: |
-            {
-             "attachments": [
-               {
-                 "fallback": "k8s-snap Weekly CI Status",
-                 "color": "${{ env.RESULT == 'success' && 'good' || 'danger' }}",
-                 "title": "k8s-snap Weekly CI Status - ${{ env.FORMATTED_DATE }}",
-                 "text": "${{ env.MM_TEXT }}"
-               }
-             ]
-            }
+          persist-credentials: false
+      - name: Setup Python
+        timeout-minutes: 5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - name: Install tox
+        uses: $/.github/actions/retry-command
+        with:
+          timeout_minutes: 5
+          max_attempts: 5
+          retry_wait_seconds: 5
+          command: |
+            sudo apt-get update
+            sudo apt-get install -y tox
+      - name: Download integration test results
+        timeout-minutes: 3
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: aggregated-results
+      - name: Aggregate and post results
+        timeout-minutes: 10
+        working-directory: ci/
+        shell: bash
+        env:
+          MATTERMOST_BOT_WEBHOOK_URL: ${{ secrets.MATTERMOST_BOT_WEBHOOK_URL }}
+          MATTERMOST_BOT_TOKEN: ${{ secrets.MATTERMOST_BOT_TOKEN }}
+          MATTERMOST_SERVER: ${{ secrets.MATTERMOST_SERVER }}
+          # Kubernetes CI Night's watch channel
+          MATTERMOST_CHANNEL_ID: "4axiydhyxfr8px4phe9d5wgx7w"
+        run: |
+          tox -e k8s-ci -- mattermost results-message \
+            --webhook $MATTERMOST_BOT_WEBHOOK_URL \
+            --server $MATTERMOST_SERVER \
+            --bot-token $MATTERMOST_BOT_TOKEN \
+            --channel-id $MATTERMOST_CHANNEL_ID \
+            --file ${{ github.workspace }}/aggregated-results.json \
+            --title "k8s-snap Weekly CI Status - $(date +'%d/%m/%Y')"

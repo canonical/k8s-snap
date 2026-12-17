@@ -225,6 +225,16 @@ class CollectJobResultsTests(unittest.TestCase):
                 conclusion="failure",
             ),
             _job(
+                "Docs linkcheck (release-1.37) / Run linkchecker",
+                job_id=11,
+                conclusion="failure",
+            ),
+            _job(
+                "GPU Operator (Testflinger) - amd64 / Test amd64",
+                job_id=12,
+                conclusion="failure",
+            ),
+            _job(
                 "Integration (ubuntu:24.04, amd64, latest/edge) / test_pending",
                 job_id=9,
                 status="in_progress",
@@ -267,6 +277,155 @@ class CollectJobResultsTests(unittest.TestCase):
                 == "https://github.com/canonical/k8s-snap/actions/runs/99/attempts/1"
                 for r in out
             )
+        )
+
+    def test_parses_weekly_job_names(self):
+        jobs = [
+            _job(
+                "Weekly LXD integration tests (ubuntu:24.04, amd64, latest/edge)"
+                " / tests/test_custom_cluster.py::test_custom_cluster",
+                job_id=1,
+                conclusion="failure",
+            ),
+            _job(
+                "Integration tests on DISA-STIG machine (jammy, amd64, latest/edge)"
+                " / tests/test_smoke.py::test_smoke",
+                job_id=2,
+                conclusion="success",
+            ),
+            _job(
+                "CNCF conformance test (ubuntu:26.04, amd64, 1.36-classic/stable)"
+                " / tests/test_cncf_conformance.py::test_conformance",
+                job_id=3,
+                conclusion="success",
+            ),
+            _job(
+                "Integration tests on FIPS machine (ubuntu:22.04, amd64, latest/edge)"
+                " / tests/test_fips.py::test_fips_enabled",
+                job_id=4,
+                conclusion="success",
+            ),
+        ]
+
+        out = nightly.collect_job_results(jobs)
+        self.assertEqual(
+            {(r["os"], r["arch"], r["channel"], r["test"], r["status"]) for r in out},
+            {
+                (
+                    "ubuntu:24.04",
+                    "amd64",
+                    "latest/edge",
+                    "tests/test_custom_cluster.py::test_custom_cluster",
+                    "failure",
+                ),
+                (
+                    "jammy",
+                    "amd64",
+                    "latest/edge",
+                    "tests/test_smoke.py::test_smoke",
+                    "success",
+                ),
+                (
+                    "ubuntu:26.04",
+                    "amd64",
+                    "1.36-classic/stable",
+                    "tests/test_cncf_conformance.py::test_conformance",
+                    "success",
+                ),
+                (
+                    "ubuntu:22.04",
+                    "amd64",
+                    "latest/edge",
+                    "tests/test_fips.py::test_fips_enabled",
+                    "success",
+                ),
+            },
+        )
+
+    def test_tolerates_clipped_matrix_labels(self):
+        # GitHub clips auto-generated matrix labels and drops the closing paren.
+        out = nightly.collect_job_results(
+            [
+                _job(
+                    "Integration tests on FIPS machine (ubuntu:22.04, amd64,"
+                    " latest/edge, self-hosted-linux-amd64-jammy-med..."
+                    " / tests/test_fips.py::test_fips_enabled"
+                )
+            ]
+        )
+        self.assertEqual(len(out), 1)
+        self.assertEqual(
+            (out[0]["os"], out[0]["arch"], out[0]["channel"], out[0]["test"]),
+            (
+                "ubuntu:22.04",
+                "amd64",
+                "latest/edge",
+                "tests/test_fips.py::test_fips_enabled",
+            ),
+        )
+
+    def test_keeps_both_callers_results_on_a_shared_cell(self):
+        jobs = [
+            _job(
+                "Integration tests on FIPS machine (ubuntu:22.04, amd64, latest/edge)"
+                " / tests/test_dns.py::test_dns",
+                job_id=1,
+                conclusion="failure",
+                html_url="https://github.com/canonical/k8s-snap/actions/runs/1/job/10",
+            ),
+            _job(
+                "Weekly LXD integration tests (ubuntu:22.04, amd64, latest/edge)"
+                " / tests/test_dns.py::test_dns",
+                job_id=2,
+                conclusion="success",
+                html_url="https://github.com/canonical/k8s-snap/actions/runs/1/job/11",
+            ),
+        ]
+
+        out = nightly.collect_job_results(jobs)
+        self.assertEqual(
+            {(r["status"], r["run_url"]) for r in out},
+            {
+                (
+                    "failure",
+                    "https://github.com/canonical/k8s-snap/actions/runs/1/job/10",
+                ),
+                (
+                    "success",
+                    "https://github.com/canonical/k8s-snap/actions/runs/1/job/11",
+                ),
+            },
+        )
+
+    def test_failed_prepare_of_one_caller_does_not_hide_the_other(self):
+        jobs = [
+            _job(
+                "Integration tests on FIPS machine (ubuntu:22.04, amd64, latest/edge)"
+                " / Prepare Environment",
+                job_id=1,
+                conclusion="failure",
+            ),
+            _job(
+                "Weekly LXD integration tests (ubuntu:22.04, amd64, latest/edge)"
+                " / Prepare Environment",
+                job_id=2,
+                conclusion="success",
+            ),
+            _job(
+                "Weekly LXD integration tests (ubuntu:22.04, amd64, latest/edge)"
+                " / tests/test_dns.py::test_dns",
+                job_id=3,
+                conclusion="success",
+            ),
+        ]
+
+        out = nightly.collect_job_results(jobs)
+        self.assertEqual(
+            {r["test"]: r["status"] for r in out},
+            {
+                "tests/test_dns.py::test_dns": "success",
+                "Prepare Environment": "failure",
+            },
         )
 
     def test_falls_back_to_job_html_url_when_run_url_omitted(self):

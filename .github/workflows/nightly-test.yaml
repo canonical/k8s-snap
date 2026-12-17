@@ -32,9 +32,9 @@ jobs:
           echo "Selected nightly channels: $channels"
           echo "channels=$channels" >> "$GITHUB_OUTPUT"
 
-  # ci/cmds/nightly.py parses this job name and matrix key order (os, arch, channel).
+  # ci/cmds/nightly.py parses "<job name> (<os>, <arch>, <channel>) / <test>" display names.
   test-integration:
-    name: Integration
+    name: Integration (${{ matrix.os }}, ${{ matrix.arch }}, ${{ matrix.channel }})
     needs: [select-channels]
     strategy:
       matrix:
