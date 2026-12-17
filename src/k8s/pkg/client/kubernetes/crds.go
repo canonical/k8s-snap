@@ -15,6 +15,7 @@ import (
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/serializer/yaml"
+	"k8s.io/client-go/discovery"
 )
 
 // ApplyCRDs applies all CRD YAML files in the specified directory.
@@ -73,24 +74,34 @@ func (c *Client) ApplyCRD(ctx context.Context, filePath string) error {
 		return fmt.Errorf("failed to convert to CRD: %w", err)
 	}
 
-	// TODO(ben): Consider using `Apply` instead.
-	existing, err := apiExtClient.ApiextensionsV1().CustomResourceDefinitions().Get(ctx, crd.Name, v1.GetOptions{})
-	if err == nil {
-		// CRD exists, update it
-		crd.ResourceVersion = existing.ResourceVersion
-		_, err = apiExtClient.ApiextensionsV1().CustomResourceDefinitions().Update(ctx, crd, v1.UpdateOptions{})
-	} else if apierrors.IsNotFound(err) {
-		// CRD doesn't exist, create it
-		_, err = apiExtClient.ApiextensionsV1().CustomResourceDefinitions().Create(ctx, crd, v1.CreateOptions{})
-	}
-	if err != nil {
-		return fmt.Errorf("failed to apply CRD: %w", err)
+	if err := control.WaitUntilReady(ctx, func() (bool, error) {
+		existing, err := apiExtClient.ApiextensionsV1().CustomResourceDefinitions().Get(ctx, crd.Name, v1.GetOptions{})
+		if err == nil {
+			crd.ResourceVersion = existing.ResourceVersion
+			_, err = apiExtClient.ApiextensionsV1().CustomResourceDefinitions().Update(ctx, crd, v1.UpdateOptions{})
+		} else if apierrors.IsNotFound(err) {
+			crd.ResourceVersion = ""
+			_, err = apiExtClient.ApiextensionsV1().CustomResourceDefinitions().Create(ctx, crd, v1.CreateOptions{})
+		}
+		if err != nil {
+			if apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) {
+				return false, nil
+			}
+			return false, fmt.Errorf("failed to apply CRD: %w", err)
+		}
+		return true, nil
+	}); err != nil {
+		return err
 	}
 
 	log.V(1).Info("Applied CRD", "name", crd.Name, "version", crd.APIVersion, "kind", crd.Kind)
 
 	if waitErr := control.WaitUntilReady(ctx, func() (bool, error) {
-		return c.CRDExists(ctx, crd.Name)
+		established, err := c.CRDEstablished(ctx, crd.Name)
+		if err != nil || !established {
+			return false, err
+		}
+		return c.CRDDiscoverable(crd)
 	}); waitErr != nil {
 		return fmt.Errorf("failed to wait for CRD to be ready: %w", waitErr)
 	}
@@ -99,23 +110,62 @@ func (c *Client) ApplyCRD(ctx context.Context, filePath string) error {
 	return nil
 }
 
-// CRDExists checks if a given CRD exists in the cluster.
-func (c *Client) CRDExists(ctx context.Context, crdName string) (bool, error) {
+// CRDEstablished checks if a given CRD is established in the cluster.
+func (c *Client) CRDEstablished(ctx context.Context, crdName string) (bool, error) {
 	apiExtClient, err := apiextensionsclient.NewForConfig(c.RESTConfig())
 	if err != nil {
 		return false, fmt.Errorf("failed to create API extensions client: %w", err)
 	}
 
-	_, err = apiExtClient.ApiextensionsV1().CustomResourceDefinitions().Get(ctx, crdName, v1.GetOptions{})
-	if err == nil {
-		return true, nil // CRD exists
+	crd, err := apiExtClient.ApiextensionsV1().CustomResourceDefinitions().Get(ctx, crdName, v1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("failed to get CRD: %w", err)
 	}
 
-	if apierrors.IsNotFound(err) {
-		return false, nil // CRD does not exist
+	for _, cond := range crd.Status.Conditions {
+		if cond.Type == apiextensionsv1.Established {
+			return cond.Status == apiextensionsv1.ConditionTrue, nil
+		}
+	}
+	return false, nil
+}
+
+// CRDDiscoverable checks if all served versions of the CRD are advertised by API discovery.
+func (c *Client) CRDDiscoverable(crd *apiextensionsv1.CustomResourceDefinition) (bool, error) {
+	discoveryClient, err := discovery.NewDiscoveryClientForConfig(c.RESTConfig())
+	if err != nil {
+		return false, fmt.Errorf("failed to create discovery client: %w", err)
 	}
 
-	return false, fmt.Errorf("failed to check CRD existence: %w", err)
+	for _, version := range crd.Spec.Versions {
+		if !version.Served {
+			continue
+		}
+		gv := fmt.Sprintf("%s/%s", crd.Spec.Group, version.Name)
+		resources, err := discoveryClient.ServerResourcesForGroupVersion(gv)
+		if err != nil {
+			if apierrors.IsNotFound(err) {
+				return false, nil
+			}
+			return false, fmt.Errorf("failed to query discovery for %s: %w", gv, err)
+		}
+
+		found := false
+		for _, r := range resources.APIResources {
+			if r.Name == crd.Spec.Names.Plural {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false, nil
+		}
+	}
+
+	return true, nil
 }
 
 // convertUnstructuredToCRD converts an unstructured object to a CRD object.
