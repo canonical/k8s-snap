@@ -23,16 +23,14 @@ document:
       - id: refresh_status
         from: controller
         to: k8sd
-        label: '2. k8sd API: /snap/refresh-status'
+        label:
+          - '2. k8sd API:'
+          - /snap/refresh-status,
+          - until the refresh finishes
       - id: status
         from: k8sd
         to: controller
         label: 3. Refresh status
-    groups:
-      - id: poll
-        label: Polls until the refresh finishes
-        startMessageId: refresh_status
-        endMessageId: status
 layout:
   engine: sequence
   engines: {}

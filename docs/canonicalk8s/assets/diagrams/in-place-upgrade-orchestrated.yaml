@@ -31,8 +31,9 @@ document:
         from: controller
         to: machine
         label:
-          - 2. Annotates
-          - 'upgrade-to: <release>'
+          - 2. Annotates each machine
+          - 'upgrade-to: <release>,'
+          - one at a time
       - id: machine_done
         from: machine
         to: controller
@@ -51,11 +52,6 @@ document:
         label:
           - 5. Reads status
           - and release
-    groups:
-      - id: one_by_one
-        label: For each machine, one at a time
-        startMessageId: annotate_machine
-        endMessageId: machine_done
 layout:
   engine: sequence
   engines: {}
