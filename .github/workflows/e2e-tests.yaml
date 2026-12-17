@@ -69,7 +69,7 @@ on:
           collecting tests from the same repository as the workflow is running in.
         type: string
         required: false
-        default: ${{ github.repository }}
+        default: ""
       test-collection-branch:
         description: |
           Branch to use for collecting tests. Can be used to override the default behavior of
@@ -144,36 +144,37 @@ jobs:
           INPUT_TEST_COLLECTION_BRANCH: ${{ inputs.test-collection-branch }}
           INPUT_TEST_COLLECTION_REPO: ${{ inputs.test-collection-repo }}
         run: |
-          # Determine from which rev to collect the tests, resolved in order:
-          # 1. inputs.test-collection-branch if set
-          # 2. release branch matching the channel (e.g. release-1.33 for 1.33-classic/edge)
-          # 3. main branch
-
           CHANNEL="$INPUT_CHANNEL"
-          REVISION="main"
-          # Match X.YY or X.YY-classic, optionally followed by a risk suffix like /edge or /candidate
-          # e.g. "1.33-classic/edge" or "1.33/edge"
-          if [[ -n "$CHANNEL" && "$CHANNEL" =~ ^([0-9]+)\.([0-9]+)(-classic)?(/.*)?$ ]]; then
-            REVISION="release-${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
-          fi
-
-          if [ -n "$INPUT_TEST_COLLECTION_BRANCH" ]; then
-            REVISION="$INPUT_TEST_COLLECTION_BRANCH"
-          fi
-
           TARGET_REPO="${INPUT_TEST_COLLECTION_REPO:-$DEFAULT_REPO}"
-          if [[ "$EVENT_NAME" == "workflow_dispatch" || "$EVENT_NAME" == "schedule" ]]; then
-            if [[ "$TARGET_REPO" != "$DEFAULT_REPO" ]]; then
-              echo "Error: test-collection-repo ($TARGET_REPO) must match $DEFAULT_REPO for $EVENT_NAME events" >&2
-              exit 1
+
+          # On pull_request/push without overrides, leave repo and revision empty so
+          # actions/checkout uses the immutable triggering commit (safe for forks, no TOCTOU).
+          if [[ ( "$EVENT_NAME" == "pull_request" || "$EVENT_NAME" == "push" ) && -z "$INPUT_TEST_COLLECTION_BRANCH" && ( -z "$INPUT_TEST_COLLECTION_REPO" || "$INPUT_TEST_COLLECTION_REPO" == "$DEFAULT_REPO" ) ]]; then
+            TARGET_REPO=""
+            REVISION=""
+          else
+            REVISION="main"
+            if [[ -n "$CHANNEL" && "$CHANNEL" =~ ^([0-9]+)\.([0-9]+)(-classic)?(/.*)?$ ]]; then
+              REVISION="release-${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
             fi
-            if [[ ! "$REVISION" =~ ^(main|release-[0-9]+\.[0-9]+)$ ]]; then
-              echo "Error: resolved revision ($REVISION) must match main or release-X.Y for $EVENT_NAME events" >&2
-              exit 1
+
+            if [ -n "$INPUT_TEST_COLLECTION_BRANCH" ]; then
+              REVISION="$INPUT_TEST_COLLECTION_BRANCH"
+            fi
+
+            if [[ "$EVENT_NAME" == "workflow_dispatch" || "$EVENT_NAME" == "schedule" ]]; then
+              if [[ "$TARGET_REPO" != "$DEFAULT_REPO" ]]; then
+                echo "Error: test-collection-repo ($TARGET_REPO) must match $DEFAULT_REPO for $EVENT_NAME events" >&2
+                exit 1
+              fi
+              if [[ ! "$REVISION" =~ ^(main|release-[0-9]+\.[0-9]+)$ ]]; then
+                echo "Error: resolved revision ($REVISION) must match main or release-X.Y for $EVENT_NAME events" >&2
+                exit 1
+              fi
             fi
           fi
 
-          echo "Using git ref $REVISION for channel: $CHANNEL in $TARGET_REPO"
+          echo "Using git ref ${REVISION:-<default>} for channel: $CHANNEL in ${TARGET_REPO:-<default>}"
           {
             echo "repo<<EOF"
             printf '%s\n' "$TARGET_REPO"
@@ -406,7 +407,7 @@ jobs:
             echo "ctx_runner=${RUNNER_NAME} (${RUNNER_ENVIRONMENT}, ${RUNNER_OS}/${RUNNER_ARCH})"
             echo "ctx_attempt=${GITHUB_RUN_ATTEMPT}"
             echo "ctx_sha=${ctx_sha}"
-            echo "ctx_source=${TEST_COLLECTION_REPO}@${TEST_COLLECTION_REF}"
+            echo "ctx_source=${TEST_COLLECTION_REPO:-$GITHUB_REPOSITORY}@${TEST_COLLECTION_REF:-$ctx_sha}"
             echo "ctx_run_url=${ctx_run_url}"
           } >> "$GITHUB_ENV"
       - name: Run ${{ inputs.parallel && env.short_test_name || 'all tests' }}
