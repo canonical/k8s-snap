@@ -47,14 +47,12 @@ document:
       target: cacpck
     - id: kubeconfig_to_user
       source: kubeconfig
-      target: user
+      target: cluster_admin
       label: clusterctl get config
     - id: user_to_cluster_ep
-      source: user
+      source: cluster_admin
       target: cluster_endpoint
-      label:
-        - Talks to
-        - cluster EP
+      label: Talks to
       style: dashed
   root:
     id: page
@@ -83,50 +81,55 @@ document:
                 children:
                   - id: cabpck
                     sizing_w: hug
+                    variant: highlight-orange
                     heading: CABPCK
                     label:
                       - Cluster API
                       - Bootstrap Provider
                   - id: mgmt_secrets
                     direction: vertical
-                    sizing_w: hug
+                    sizing_w: fixed
                     children:
                       - id: ca
-                        sizing_w: hug
+                        sizing_w: fill
                         heading: CA
                         label:
                           - Certificate secret
                       - id: join_token
-                        sizing_w: hug
+                        sizing_w: fill
                         heading: Join token
                         label:
                           - Bootstrap token secret
                       - id: capi_machine
-                        sizing_w: hug
+                        sizing_w: fill
                         heading: CAPI Machine
                         label:
                           - Canonical Kubernetes
                           - configuration
+                    width: 288
               - id: infra_provider
-                sizing_w: hug
+                sizing_w: fixed
                 heading: Infrastructure provider
                 label:
                   - Provisions VMs and network
+                width: 288
           - id: mgmt_cp
             direction: vertical
-            sizing_w: hug
+            sizing_w: fixed
             children:
               - id: cacpck
-                sizing_w: hug
+                sizing_w: fill
+                variant: highlight-orange
                 heading: CACPCK
                 label:
                   - Cluster API Control
                   - Plane Provider
               - id: kubeconfig
-                sizing_w: hug
+                sizing_w: fill
                 heading: kubeconfig
                 label:
                   - Cluster access secret
+            width: 256
       - id: lower_tier
         direction: horizontal
         sizing_w: hug
@@ -135,32 +138,35 @@ document:
           - id: workload_cluster
             level: 2
             heading: Provisioned (workload) cluster
-            direction: vertical
+            direction: horizontal
             sizing_w: hug
             children:
               - id: cp_vms
-                sizing_w: fill
+                sizing_w: hug
                 heading: Control plane nodes
                 label:
                   - VM 1 … VM 3
               - id: worker_vms
-                sizing_w: fill
+                sizing_w: hug
                 heading: Worker nodes
                 label:
                   - VM 4 … VM N
           - id: cluster_endpoint
             level: 2
-            sizing_w: hug
+            sizing_w: fixed
             heading: Cluster endpoint
             label:
               - Workload cluster API VIP
-          - id: user
+            width: 288
+          - id: cluster_admin
             level: 2
-            sizing_w: hug
-            heading: User
-            icon: User.svg
+            sizing_w: fixed
+            heading: Cluster admin
+            icon: Admin.svg
             label:
-              - Cluster administrator
+              - Manages the
+              - workload cluster
+            width: 232
       - id: legend
         component: line-legend
         align_labels_to: cp_vms
