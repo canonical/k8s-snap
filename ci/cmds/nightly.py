@@ -2,7 +2,7 @@
 # Copyright 2026 Canonical, Ltd.
 #
 
-"""Collect nightly integration test results from the GitHub Actions Jobs API."""
+"""Collect integration test results for scheduled workflows (nightly, weekly) from the GitHub Actions Jobs API."""
 
 import argparse
 import json
@@ -16,10 +16,10 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-# Matches "Integration (<os>, <arch>, <channel>) / <test>".
-_INTEGRATION_JOB_RE = re.compile(
-    r"^Integration \(([^,]+),\s*([^,]+),\s*([^)]+)\)\s*/\s*(.+)$"
-)
+# e2e-tests.yaml jobs render as "<caller> (<os>, <arch>, <channel>) / <job>".
+# GitHub clips auto-generated matrix labels, so callers with extra matrix keys
+# embed the trio in the job name instead.
+_MATRIX_LABEL_RE = re.compile(r"^(?:.+?) \(([^,]+),\s*([^,]+),\s*([^,)]+)")
 _PREPARE_ENV_JOB = "Prepare Environment"
 _IGNORED_TEST_NAMES = {_PREPARE_ENV_JOB, "run-tests", "matrix.test"}
 # Conclusions that do not indicate a failed Prepare Environment job.
@@ -143,10 +143,13 @@ def list_run_jobs(api_url: str, repo: str, run_id: str, token: str) -> List[dict
 
 def _parse_integration_job(name: str) -> Optional[Tuple[str, str, str, str]]:
     """Parse an integration workflow job name into (os, arch, channel, job_name)."""
-    m = _INTEGRATION_JOB_RE.match(name)
+    label, sep, job_name = name.partition(" / ")
+    if not sep:
+        return None
+    m = _MATRIX_LABEL_RE.match(label)
     if not m:
         return None
-    os_name, arch, channel, job_name = (part.strip() for part in m.groups())
+    os_name, arch, channel = (part.strip() for part in m.groups())
     return os_name, arch, channel, job_name
 
 
