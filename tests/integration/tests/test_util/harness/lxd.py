@@ -7,6 +7,7 @@ import shlex
 import subprocess
 from pathlib import Path
 from typing import List
+from urllib.parse import quote
 
 from test_util import config
 from test_util.harness import Harness, HarnessError, Instance
@@ -99,6 +100,7 @@ class LXDHarness(Harness):
             ),
         )
 
+        self.image = self._localize_image(self.image)
         LOG.debug(
             "Configured LXD substrate (profile %s, image %s)", self.profile, self.image
         )
@@ -212,6 +214,44 @@ class LXDHarness(Harness):
                         "Failed to clean up partial LXD container %s.", instance_id
                     )
             raise
+
+    def _localize_image(self, image: str) -> str:
+        """Copy a remote image into the local store and return the local reference.
+
+        Resolving a remote alias at launch time fetches the image stream from
+        cloud-images.ubuntu.com on every launch, so a runner with flaky DNS
+        kills the whole session. Pre-pulling the image once makes every launch
+        talk only to the local LXD store.
+        """
+        if ":" not in image or image.startswith("local:"):
+            return image
+        remote, _, alias = image.partition(":")
+        # Namespace the alias by source remote so ubuntu:26.04 and
+        # ubuntu-daily:26.04 never share one local image.
+        local_alias = f"{remote}-{alias}"
+        if self._local_image_alias_exists(local_alias):
+            LOG.debug("Reusing local image %s for %s", local_alias, image)
+            return f"local:{local_alias}"
+        stubbornly(retries=5, delay_s=10, reraise=True).exec(
+            ["lxc", "image", "copy", image, "local:", "--alias", local_alias],
+            timeout=600,
+        )
+        return f"local:{local_alias}"
+
+    def _local_image_alias_exists(self, alias: str) -> bool:
+        """Check the local image store for an image with this alias."""
+        # Any query failure counts as absent; a broken daemon aborts init
+        # earlier, during profile setup on the same daemon.
+        try:
+            run(
+                ["lxc", "query", f"/1.0/images/aliases/{quote(alias, safe='')}"],
+                capture_output=True,
+                timeout=60,
+            )
+        except subprocess.CalledProcessError:
+            LOG.debug("No local image for alias %s yet", alias)
+            return False
+        return True
 
     def _delete_instance_if_exists(self, instance_id: str) -> None:
         try:
