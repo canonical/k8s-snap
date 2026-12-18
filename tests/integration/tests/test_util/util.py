@@ -50,6 +50,7 @@ MAIN_BRANCH = "main"
 # than this always run kube-proxy and ignore `network.kube-proxy-enabled`.
 KUBE_PROXY_REPLACEMENT_MIN_VERSION = (1, 36)
 MAX_LOGGED_OUTPUT_CHARS = 1000
+MICROCLUSTER_STATE_DIR = "/var/snap/k8s/common/var/lib/k8sd/state/database"
 
 
 def _is_retryable_http_error(exc: BaseException) -> bool:
@@ -1190,6 +1191,37 @@ def ready_nodes(control_node: harness.Instance) -> List[Any]:
         for node in get_nodes(control_node)
         if is_node_ready(control_node, node_dict=node)
     ]
+
+
+def parse_member_addresses(content: str) -> List[str]:
+    """Collect the Address values from a microcluster state file.
+
+    Applies to both the raw dqlite membership file (cluster.yaml) and a
+    node's own info.yaml.
+    """
+    return [
+        match.group(1)
+        for match in (
+            re.match(r"\s*Address:\s*(\S+)", line) for line in content.splitlines()
+        )
+        if match
+    ]
+
+
+def get_microcluster_members(instance: harness.Instance) -> set[str]:
+    """Raw dqlite membership (cluster.yaml) as seen by this node's k8sd."""
+    out = instance.exec(
+        ["cat", f"{MICROCLUSTER_STATE_DIR}/cluster.yaml"], capture_output=True
+    )
+    return set(parse_member_addresses(out.stdout.decode()))
+
+
+def get_microcluster_address(instance: harness.Instance) -> str:
+    """This node's own microcluster address (info.yaml)."""
+    out = instance.exec(
+        ["cat", f"{MICROCLUSTER_STATE_DIR}/info.yaml"], capture_output=True
+    )
+    return parse_member_addresses(out.stdout.decode())[0]
 
 
 # Create a token to join a node to an existing cluster

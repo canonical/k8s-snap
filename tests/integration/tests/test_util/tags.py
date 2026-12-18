@@ -10,6 +10,8 @@ GPU = "gpu"
 CONFORMANCE = "conformance_tests"
 PROMOTE_CANDIDATE = "beta_to_candidate"
 PROMOTE_STABLE = "candidate_to_stable"
+# Additive tag for focused runs of a single scenario; combine with a level tag.
+MEMBERSHIP_REPRO = "membership_repro"
 
 # Each test needs to be tagged with at least one of the following tags.
 # This is enforced by conftest.

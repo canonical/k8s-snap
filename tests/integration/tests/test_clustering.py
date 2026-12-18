@@ -520,6 +520,66 @@ def test_node_removal_during_concurrent_join(
 
 
 @pytest.mark.node_count(3)
+@pytest.mark.tags(tags.NIGHTLY, tags.MEMBERSHIP_REPRO)
+def test_membership_consistency_after_concurrent_remove_and_join(
+    instances: List[harness.Instance],
+):
+    cluster_node = instances[0]
+    joining_cp_A = instances[1]
+    joining_cp_B = instances[2]
+
+    util.wait_until_k8s_ready(cluster_node, [cluster_node])
+
+    join_token_A = util.get_join_token(cluster_node, joining_cp_A)
+    util.join_cluster(joining_cp_A, join_token_A)
+    util.wait_until_k8s_ready(cluster_node, [cluster_node, joining_cp_A])
+
+    cluster_address = util.get_microcluster_address(cluster_node)
+    members_before = util.get_microcluster_members(cluster_node)
+    other_members = members_before - {cluster_address}
+    assert (
+        len(other_members) == 1
+    ), f"expected a single other microcluster member, got {sorted(members_before)}"
+    removed_address = other_members.pop()
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        future_remove = executor.submit(
+            util.remove_node_with_retry, cluster_node, joining_cp_A.id
+        )
+        future_join = executor.submit(
+            join_node_with_retry, cluster_node, joining_cp_B, retries=6
+        )
+        concurrent.futures.wait([future_remove, future_join])
+
+    remove_error = future_remove.exception()
+    assert remove_error is None, f"removing {joining_cp_A.id} failed: {remove_error}"
+    join_error = future_join.exception()
+
+    # A remove racing a join can leave the removed node in the raw dqlite
+    # membership while k8sd's database forgets it. The cluster then rejects
+    # every join-token request with "Membership consistency check failed".
+    deadline = time.monotonic() + 600
+    while not util.is_node_ready(cluster_node, joining_cp_B.id):
+        members_after = util.get_microcluster_members(cluster_node)
+        assert removed_address not in members_after, (
+            f"{joining_cp_A.id} was removed, but k8sd's microcluster still lists "
+            f"{sorted(members_after)}; the cluster is wedged and rejects all "
+            f"joins (join error: {join_error})"
+        )
+        if time.monotonic() > deadline:
+            pytest.fail(
+                f"{joining_cp_B.id} never became ready; microcluster members: "
+                f"{sorted(members_after)} (join error: {join_error})"
+            )
+        time.sleep(10)
+
+    members_after = util.get_microcluster_members(cluster_node)
+    assert (
+        removed_address not in members_after
+    ), f"removed node lingers in the microcluster membership: {sorted(members_after)}"
+
+
+@pytest.mark.node_count(3)
 @pytest.mark.tags(tags.NIGHTLY)
 def test_join_with_custom_token_name(instances: List[harness.Instance]):
     cluster_node = instances[0]
