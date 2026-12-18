@@ -63,6 +63,13 @@ on:
               "xlarge"
             ]
           }
+      test-collection-repo:
+        description: |
+          Repository to use for collecting tests. Can be used to override the default behavior of
+          collecting tests from the same repository as the workflow is running in.
+        type: string
+        required: false
+        default: ""
       test-collection-branch:
         description: |
           Branch to use for collecting tests. Can be used to override the default behavior of
@@ -122,35 +129,64 @@ jobs:
     outputs:
       tests: ${{ steps.collect-tests.outputs.tests }}
       test-runners: ${{ steps.compute-test-runners.outputs.test_runners }}
-      ref: ${{ steps.compute-ref.outputs.ref }}
+      repo: ${{ steps.resolve-source.outputs.repo }}
+      revision: ${{ steps.resolve-source.outputs.revision }}
     steps:
-      - name: Compute ref for test collection
-        id: compute-ref
+      - name: Resolve source for test collection
+        id: resolve-source
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DEFAULT_REPO: ${{ github.repository }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_TEST_COLLECTION_BRANCH: ${{ inputs.test-collection-branch }}
+          INPUT_TEST_COLLECTION_REPO: ${{ inputs.test-collection-repo }}
         run: |
-          # Determine from which rev to collect the tests, resolved in order:
-          # 1. inputs.test-collection-branch if set
-          # 2. release branch matching the channel (e.g. release-1.33 for 1.33-classic/edge)
-          # 3. main branch
+          CHANNEL="$INPUT_CHANNEL"
+          TARGET_REPO="${INPUT_TEST_COLLECTION_REPO:-$DEFAULT_REPO}"
 
-          CHANNEL="${{ inputs.channel }}"
-          REF="main"
-          # Match X.YY or X.YY-classic, optionally followed by a risk suffix like /edge or /candidate
-          # e.g. "1.33-classic/edge" or "1.33/edge"
-          if [[ -n "$CHANNEL" && "$CHANNEL" =~ ^([0-9]+)\.([0-9]+)(-classic)?(/.*)?$ ]]; then
-            REF="release-${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+          # On pull_request/push without overrides, leave repo and revision empty so
+          # actions/checkout uses the immutable triggering commit (safe for forks, no TOCTOU).
+          if [[ ( "$EVENT_NAME" == "pull_request" || "$EVENT_NAME" == "push" ) && -z "$INPUT_TEST_COLLECTION_BRANCH" && ( -z "$INPUT_TEST_COLLECTION_REPO" || "$INPUT_TEST_COLLECTION_REPO" == "$DEFAULT_REPO" ) ]]; then
+            TARGET_REPO=""
+            REVISION=""
+          else
+            REVISION="main"
+            if [[ -n "$CHANNEL" && "$CHANNEL" =~ ^([0-9]+)\.([0-9]+)(-classic)?(/.*)?$ ]]; then
+              REVISION="release-${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+            fi
+
+            if [ -n "$INPUT_TEST_COLLECTION_BRANCH" ]; then
+              REVISION="$INPUT_TEST_COLLECTION_BRANCH"
+            fi
+
+            if [[ "$EVENT_NAME" == "workflow_dispatch" || "$EVENT_NAME" == "schedule" ]]; then
+              if [[ "$TARGET_REPO" != "$DEFAULT_REPO" ]]; then
+                echo "Error: test-collection-repo ($TARGET_REPO) must match $DEFAULT_REPO for $EVENT_NAME events" >&2
+                exit 1
+              fi
+              if [[ ! "$REVISION" =~ ^(main|release-[0-9]+\.[0-9]+)$ ]]; then
+                echo "Error: resolved revision ($REVISION) must match main or release-X.Y for $EVENT_NAME events" >&2
+                exit 1
+              fi
+            fi
           fi
 
-          if [ -n "${{ inputs.test-collection-branch }}" ]; then
-            REF="${{ inputs.test-collection-branch }}"
-          fi
-
-          echo "Using git ref $REF for channel: $CHANNEL"
-          echo "ref=$REF" >> $GITHUB_OUTPUT
+          echo "Using git ref ${REVISION:-<default>} for channel: $CHANNEL in ${TARGET_REPO:-<default>}"
+          {
+            echo "repo<<EOF"
+            printf '%s\n' "$TARGET_REPO"
+            echo "EOF"
+            echo "revision<<EOF"
+            printf '%s\n' "$REVISION"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
       - name: Check out code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          ref: ${{ steps.compute-ref.outputs.ref }}
+          repository: ${{ steps.resolve-source.outputs.repo }}
+          ref: ${{ steps.resolve-source.outputs.revision }}
+          persist-credentials: false
       # Use runner system Python 3.12 and cache ~/.cache/pip directly; runner.environment separates workspace depths.
       - name: Cache pip packages
         continue-on-error: true
@@ -209,7 +245,9 @@ jobs:
       - name: Check out code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          ref: ${{ needs.prepare.outputs.ref }}
+          repository: ${{ needs.prepare.outputs.repo }}
+          ref: ${{ needs.prepare.outputs.revision }}
+          persist-credentials: false
       # Use runner system Python 3.12 and cache ~/.cache/pip directly; runner.environment separates workspace depths.
       - name: Cache pip packages
         continue-on-error: true
