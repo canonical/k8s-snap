@@ -145,7 +145,7 @@ jobs:
     name: Collect integration test results
     # ci/cmds/nightly.py parses "<job name> (<os>, <arch>, <channel>) / <test>" display names.
     if: ${{ always() }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     needs: [test-on-fips, test-disa-stig, test-weekly, cncf]
     steps:
       - name: Check out code
