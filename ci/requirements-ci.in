@@ -8,3 +8,6 @@ isort>=5.12.0
 licenseheaders>=0.8.8
 requests>=2.32.5
 tox>=4.0.0
+# The ci tox envs run on py3.12, where tox needs typing-extensions. Keep it
+# pinned here so pip-compile under py3.15 cannot drop it from the lock.
+typing-extensions>=4.15
