@@ -141,5 +141,5 @@ crypto usage.
 [metallb-repo]: https://github.com/metallb/metallb
 [metrics-server-rock]: https://github.com/canonical/metrics-server-rock
 [metrics-server-repo]: https://github.com/kubernetes-sigs/metrics-server
-[rawfile-localpv-rock]: https://github.com/canonical/rawfile-localpv
+[rawfile-localpv-rock]: https://github.com/canonical/rawfile-localpv-rock
 [rawfile-localpv-repo]: https://github.com/openebs/rawfile-localpv
