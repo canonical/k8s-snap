@@ -450,7 +450,7 @@ func (a *App) onPostJoin(ctx context.Context, s state.State, initConfig map[stri
 	// This is required for backwards compatibility.
 	log.Info("Applying custom CRDs")
 	if err := k8sClient.ApplyCRDs(ctx); err != nil {
-		log.Error(err, "Failed to apply custom CRDs")
+		return fmt.Errorf("failed to apply custom CRDs: %w", err)
 	}
 
 	config, err := databaseutil.GetClusterConfig(ctx, s)
