@@ -38,8 +38,9 @@ COREDNS_VERSION = "1.11.3"
 METRICS_SERVER_ROCK_REPO = "https://github.com/canonical/metrics-server-rock"
 METRICS_SERVER_ROCK_TAG = "main"
 METRICS_SERVER_VERSION = "0.7.2"
-RAWFILE_LOCALPV_REPO = "https://github.com/canonical/rawfile-localpv"
-RAWFILE_LOCALPV_TAG = "main"
+RAWFILE_LOCALPV_ROCK_REPO = "https://github.com/canonical/rawfile-localpv-rock"
+RAWFILE_LOCALPV_ROCK_TAG = "main"
+RAWFILE_LOCALPV_VERSION = "0.8.3"
 SNAPCRAFT_C_COMPONENTS = ["libmnl", "libnftnl", "iptables"]
 SNAPCRAFT_GO_COMPONENTS = [
     "runc",
@@ -280,24 +281,30 @@ def rock_metrics_server(manifest, extra_files):
 def rock_rawfile_localpv(manifest, extra_files):
     LOG.info("Generating SBOM info for rawfile-localpv rock")
 
-    repo_url = RAWFILE_LOCALPV_REPO
-    repo_tag = RAWFILE_LOCALPV_TAG
+    with util.git_repo(RAWFILE_LOCALPV_ROCK_REPO, RAWFILE_LOCALPV_ROCK_TAG) as dir:
+        rock_repo_commit = util.parse_output(["git", "rev-parse", "HEAD"], cwd=dir)
+        rockcraft = (dir / RAWFILE_LOCALPV_VERSION / "rockcraft.yaml").read_text()
 
-    with util.git_repo(repo_url, repo_tag) as dir:
-        rockcraft = (dir / "rockcraft.yaml").read_text()
-        requirements = (dir / "requirements.txt").read_text()
+    rawfile_part = yaml.safe_load(rockcraft)["parts"]["rawfile"]
+    repo_url = rawfile_part["source"]
+    repo_tag = "main"
+    repo_commit = rawfile_part["source-commit"]
 
-        repo_commit = util.parse_output(["git", "rev-parse", "HEAD"], cwd=dir)
+    # The rock builds from a pinned commit of the fork, so read requirements there.
+    with util.git_repo(repo_url, repo_tag, shallow=False) as dir:
+        requirements = util.parse_output(
+            ["git", "show", f"{repo_commit}:requirements.txt"], cwd=dir
+        )
 
-        extra_files["rawfile-localpv/rockcraft.yaml"] = rockcraft
-        extra_files["rawfile-localpv/requirements.txt"] = requirements
+    extra_files["rawfile-localpv/rockcraft.yaml"] = rockcraft
+    extra_files["rawfile-localpv/requirements.txt"] = requirements + "\n"
 
     manifest["rocks"]["rawfile-localpv"] = {
         "rock-source": {
             "type": "git",
-            "repo": repo_url,
-            "tag": repo_tag,
-            "revision": repo_commit,
+            "repo": RAWFILE_LOCALPV_ROCK_REPO,
+            "tag": RAWFILE_LOCALPV_ROCK_TAG,
+            "revision": rock_repo_commit,
         },
         "language": "python",
         "details": [
