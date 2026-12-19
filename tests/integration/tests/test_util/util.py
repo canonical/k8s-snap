@@ -335,7 +335,58 @@ def setup_core_dumps(instance: harness.Instance):
     LOG.info("Configuring core dumps. Pattern: %s", core_pattern)
     instance.exec(["echo", core_pattern, ">", "/proc/sys/kernel/core_pattern"])
     instance.exec(["echo", "1", ">", "/proc/sys/fs/suid_dumpable"])
-    instance.exec(["snap", "set", "system", "system.coredump.enable=true"])
+    # Ubuntu Core 24 rejects this option; the core_pattern above is enough there.
+    if not config.UBUNTU_CORE:
+        instance.exec(["snap", "set", "system", "system.coredump.enable=true"])
+
+
+# Must not contain ">" or "&&": harness exec skips shell quoting for those.
+_HTTP_REQUEST_SCRIPT = """
+import http.client, json, socket, ssl, sys
+from urllib.parse import urlsplit
+a = json.loads(sys.argv[1])
+u = urlsplit(a["url"])
+if u.scheme == "https":
+    ctx = ssl.create_default_context(cafile=a["cacert"])
+    if a["cert"]:
+        ctx.load_cert_chain(a["cert"], a["key"])
+    conn = http.client.HTTPSConnection(u.hostname, u.port or 443, context=ctx, timeout=30)
+else:
+    conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=30)
+if a["unix_socket"]:
+    conn.sock = socket.socket(socket.AF_UNIX)
+    conn.sock.connect(a["unix_socket"])
+path = (u.path or "/") + ("?" + u.query if u.query else "")
+conn.request(a["method"], path, body=a["data"], headers=a["headers"])
+sys.stdout.write(conn.getresponse().read().decode())
+"""
+
+
+def http_request_cmd(
+    url: str,
+    method: str = "GET",
+    headers: Optional[Dict[str, str]] = None,
+    data: Optional[str] = None,
+    unix_socket: Optional[str] = None,
+    cacert: Optional[str] = None,
+    cert: Optional[str] = None,
+    key: Optional[str] = None,
+) -> List[str]:
+    """Return a command that sends an HTTP request and prints the response body.
+
+    Uses python3, as curl is not available on Ubuntu Core.
+    """
+    args = {
+        "url": url,
+        "method": method,
+        "headers": headers or {},
+        "data": data,
+        "unix_socket": unix_socket,
+        "cacert": cacert,
+        "cert": cert,
+        "key": key,
+    }
+    return ["python3", "-c", _HTTP_REQUEST_SCRIPT, json.dumps(args)]
 
 
 def configure_cpuset_controller(instance: harness.Instance):
@@ -563,6 +614,7 @@ def setup_k8s_snap(
         )
 
     configure_cpuset_controller(instance)
+    install_snapd(instance, tmp_path)
 
     if cached_snaps and which_snap in cached_snaps:
         LOG.info("Install k8s snap from cache for %s", which_snap)
@@ -598,6 +650,19 @@ def setup_k8s_snap(
     if connect_interfaces:
         LOG.info("Ensure k8s interfaces and network requirements")
         instance.exec(["/snap/k8s/current/k8s/hack/init.sh"], stdout=subprocess.DEVNULL)
+
+
+def install_snapd(instance: harness.Instance, tmp_path: Path = Path("/home/ubuntu")):
+    """Install snapd from TEST_SNAPD_SNAP, if set."""
+    if not config.SNAPD_SNAP:
+        return
+    LOG.info("Install snapd from %s", config.SNAPD_SNAP)
+    remote = (tmp_path / "snapd.snap").as_posix()
+    instance.send_file(config.SNAPD_SNAP, remote)
+    cmd = ["snap", "install", "--dangerous", remote]
+    stubbornly(retries=5, delay_s=10).on(instance).exec(cmd, timeout=60 * 5)
+    out = instance.exec(["snap", "version"], capture_output=True, text=True)
+    LOG.info("snap version:\n%s", out.stdout)
 
 
 def snap_channel_args(channel: str) -> List[str]:
@@ -721,7 +786,13 @@ def remove_k8s_snap(instance: harness.Instance, retries: int = 40):
         raise
 
     LOG.info("Waiting for kubelet and containerd mounts to go away...")
-    target_mounts = ["/var/lib/kubelet/pods", "/run/containerd/io.containerd"]
+    if config.FLAVOR == "strict":
+        target_mounts = [
+            "/var/snap/k8s/common/var/lib/kubelet/pods",
+            "/var/snap/k8s/common/run/containerd",
+        ]
+    else:
+        target_mounts = ["/var/lib/kubelet/pods", "/run/containerd/io.containerd"]
     last_lingering_mounts: List[str] = []
 
     def _no_lingering_mounts(p: subprocess.CompletedProcess) -> bool:
@@ -807,6 +878,134 @@ def wait_until_k8s_ready(
     LOG.info("Successfully checked Kubelet registered on all harness instances.")
     result = control_node.exec(["k8s", "kubectl", "get", "node"], capture_output=True)
     LOG.info("%s", result.stdout.decode().strip())
+
+
+_AUDIT_STREAM_SEPARATOR = "---audit-stream---"
+_AUDIT_SUPPRESSED_WINDOW = 20
+
+
+def _is_benign_glibc_hugepages_probe(line: str) -> bool:
+    """Ignore glibc's read-only startup opendir(/sys/kernel/mm/hugepages/)."""
+    return (
+        'operation="open"' in line
+        and 'name="/sys/kernel/mm/hugepages/"' in line
+        and 'requested_mask="r"' in line
+    )
+
+
+def _is_audit_drop_notice(line: str) -> bool:
+    """Return True when printk rate limiting dropped audit records from dmesg.
+
+    `audit: backlog limit exceeded` is ignored: it's the queue to auditd, which these instances don't run.
+    """
+    return "kauditd_printk_skb" in line and "callbacks suppressed" in line
+
+
+def _mentions_k8s_confinement(line: str, snap_token: str) -> bool:
+    return snap_token in line or "cri-containerd.apparmor.d" in line
+
+
+def _filter_k8s_apparmor_denials(raw_output: str) -> List[str]:
+    """Return AppArmor DENIED lines and nearby audit drop notices for k8s."""
+    snap_token = f"snap.{config.SNAP_NAME}."
+    seen = set()
+    matched: List[str] = []
+    for stream in raw_output.split(_AUDIT_STREAM_SEPARATOR):
+        lines = [
+            raw_line.strip() for raw_line in stream.splitlines() if raw_line.strip()
+        ]
+        k8s_indices = [
+            idx
+            for idx, line in enumerate(lines)
+            if _mentions_k8s_confinement(line, snap_token)
+        ]
+        for idx, line in enumerate(lines):
+            if _is_audit_drop_notice(line):
+                near_k8s = any(
+                    abs(idx - k8s_idx) <= _AUDIT_SUPPRESSED_WINDOW
+                    for k8s_idx in k8s_indices
+                )
+                if near_k8s and line not in seen:
+                    seen.add(line)
+                    matched.append(line)
+                continue
+            if 'apparmor="DENIED"' not in line or 'operation="not mount"' in line:
+                continue
+            if _is_benign_glibc_hugepages_probe(line):
+                continue
+            if not _mentions_k8s_confinement(line, snap_token):
+                continue
+            if line not in seen:
+                seen.add(line)
+                matched.append(line)
+    return matched
+
+
+def prepare_instance_apparmor_denials(instance: harness.Instance) -> List[str]:
+    """Disable kernel audit printk rate limiting on instance and snapshot baseline."""
+    instance.exec(
+        [
+            "sysctl",
+            "-w",
+            "kernel.printk_ratelimit=0",
+            "kernel.printk_ratelimit_burst=10000",
+        ],
+        capture_output=True,
+        check=False,
+    )
+    return collect_instance_apparmor_denials(instance)
+
+
+def prepare_host_apparmor_denials() -> List[str]:
+    """Disable kernel audit printk rate limiting on CI LXD hosts and snapshot baseline."""
+    if config.SUBSTRATE == "lxd":
+        run(
+            [
+                "sudo",
+                "-n",
+                "sysctl",
+                "-w",
+                "kernel.printk_ratelimit=0",
+                "kernel.printk_ratelimit_burst=10000",
+            ],
+            capture_output=True,
+            check=False,
+        )
+    return collect_host_apparmor_denials()
+
+
+def collect_instance_apparmor_denials(instance: harness.Instance) -> List[str]:
+    """Collect k8s AppArmor denials visible from inside an instance."""
+    # Avoid ">" and "&&" so harness exec keeps shell quoting intact.
+    script = (
+        f"journalctl -k --no-pager || true; printf '\\n{_AUDIT_STREAM_SEPARATOR}\\n'; "
+        f"dmesg || true; printf '\\n{_AUDIT_STREAM_SEPARATOR}\\n'; "
+        "grep -h 'apparmor=\"DENIED\"' /var/log/audit/audit.log || true"
+    )
+    out = instance.exec(
+        ["sh", "-c", script],
+        capture_output=True,
+        check=False,
+    )
+    return _filter_k8s_apparmor_denials(_decode_output(out.stdout))
+
+
+def collect_host_apparmor_denials() -> List[str]:
+    """Collect k8s AppArmor denials from the LXD host kernel and audit logs."""
+    if config.SUBSTRATE != "lxd":
+        return []
+    script = (
+        f"journalctl -k --no-pager 2>/dev/null; printf '\\n{_AUDIT_STREAM_SEPARATOR}\\n'; "
+        f"dmesg 2>/dev/null; printf '\\n{_AUDIT_STREAM_SEPARATOR}\\n'; "
+        "grep -h 'apparmor=\"DENIED\"' /var/log/audit/audit.log 2>/dev/null || true"
+    )
+    out = run(
+        ["sudo", "-n", "sh", "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return _filter_k8s_apparmor_denials(out.stdout or "")
 
 
 def is_node_ready(
@@ -2535,21 +2734,20 @@ def diverged_cluster_memberships(
     # datastore membership
     datastore = status.get("datastore", {}).get("type")
     if datastore == "etcd":
+        pki_dir = (
+            "/var/snap/k8s/common/etc/kubernetes/pki"
+            if config.FLAVOR == "strict"
+            else "/etc/kubernetes/pki"
+        )
         proc = control_node.exec(
-            [
-                "curl",
-                "--cacert",
-                "/etc/kubernetes/pki/etcd/ca.crt",
-                "--cert",
-                "/etc/kubernetes/pki/apiserver-etcd-client.crt",
-                "--key",
-                "/etc/kubernetes/pki/apiserver-etcd-client.key",
+            http_request_cmd(
                 "https://127.0.0.1:2379/v3/cluster/member/list",
-                "-X",
-                "POST",
-                "-H",
-                "'Content-Type: application/json'",
-            ],
+                method="POST",
+                headers={"Content-Type": "application/json"},
+                cacert=f"{pki_dir}/etcd/ca.crt",
+                cert=f"{pki_dir}/apiserver-etcd-client.crt",
+                key=f"{pki_dir}/apiserver-etcd-client.key",
+            ),
             capture_output=True,
             text=True,
         )
