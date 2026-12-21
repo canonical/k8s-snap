@@ -62,4 +62,4 @@ def test_network(instances: List[harness.Instance]):
 
     util.stubbornly(retries=10, delay_s=5).on(instance).until(
         lambda p: "Welcome to nginx!" in p.stdout.decode()
-    ).exec(["curl", "-s", f"http://{podIP}"])
+    ).exec(util.http_request_cmd(f"http://{podIP}"))
