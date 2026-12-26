@@ -866,9 +866,9 @@ semgrep==1.190.0 \
     --hash=sha256:ec352ef4803d0a934c72e04122d153ebcd4d4db2166e830a0bada2b5c5da5df1 \
     --hash=sha256:fd5ce38bb72040db2abd2c90345342120084f121de451f1a18dc91bda112a699
     # via -r ci/requirements-semgrep.in
-sse-starlette==4.0.1 \
-    --hash=sha256:6541e721b83e15231fff916d9880249e60a857076ef4366e0006b379584074c5 \
-    --hash=sha256:9c17694696fc98f91a5bf2b358c9e2d6c9269e44ad452f4f8feb5c124dcc9e38
+sse-starlette==4.0.2 \
+    --hash=sha256:525f5965119cfe176966e305a54cd21ffe804df812e8d77263626c4e15859cc5 \
+    --hash=sha256:e35ab25d2e5331e7e3bdb86dff5b962561445e599f0e3877bc63721dd5d8b0d3
     # via mcp
 starlette==1.11.2 \
     --hash=sha256:1b1fea89bb142be4c71d5f5570ad4f113a418c5909c5bb351a69a041a4cd89dc \
