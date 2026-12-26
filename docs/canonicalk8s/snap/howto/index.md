@@ -94,6 +94,15 @@ Troubleshoot <troubleshooting>
 Get support <support>
 ```
 
+## Configure Kubernetes services
+
+Customize the configuration of Kubernetes services on a node.
+
+```{toctree}
+:titlesonly:
+Configure the kubelet <kubelet-config>
+```
+
 ## Enhanced Platform Awareness
 
 EPA utilizes server hardware capabilities in the {{product}} cluster. It
