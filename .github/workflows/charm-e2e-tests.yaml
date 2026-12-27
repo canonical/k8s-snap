@@ -30,7 +30,7 @@ on:
 jobs:
   check-charm-channel:
     name: Check if charm channel is available
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       channel-available: ${{ steps.check-channel.outputs.channel-available }}
     steps:
