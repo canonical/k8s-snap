@@ -162,7 +162,10 @@ If the issue indicates a problem with the configuration of the services on the
 node, examine the arguments used to run these services.
 
 The arguments of a service on the failing node can be examined by reading the
-file located at `/var/snap/k8s/common/args/<service>`.
+file located at `/var/snap/k8s/common/args/<service>`. The kubelet also reads
+its configuration from `/var/snap/k8s/common/args/kubelet-config.yaml` and the
+drop-in files in `/var/snap/k8s/common/args/kubelet-config.d/`, see
+[how to configure the kubelet].
 
 ## Investigate system pods' health
 
@@ -280,3 +283,4 @@ troubleshooting a Kubernetes cluster.
 [debug pods documentation]: https://kubernetes.io/docs/tasks/debug/debug-application/debug-pods
 [debug documentation]: https://kubernetes.io/docs/tasks/debug
 [inspection report reference page]: /snap/reference/inspection-reports.md
+[how to configure the kubelet]: /snap/howto/kubelet-config.md

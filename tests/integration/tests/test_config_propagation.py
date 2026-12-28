@@ -5,7 +5,8 @@ import logging
 from typing import List
 
 import pytest
-from test_util import harness, tags, util
+import yaml
+from test_util import config, harness, tags, util
 
 LOG = logging.getLogger(__name__)
 
@@ -29,10 +30,8 @@ def test_config_propagation(instances: List[harness.Instance]):
 
     initial_node.exec(["k8s", "set", "dns.cluster-domain=integration.local"])
 
-    util.stubbornly(retries=5, delay_s=10).on(joining_cplane_node).until(
-        lambda p: '--cluster-domain="integration.local"' in p.stdout.decode()
-    ).exec(["cat", "/var/snap/k8s/common/args/kubelet"])
-
-    util.stubbornly(retries=5, delay_s=10).on(joining_worker_node).until(
-        lambda p: '--cluster-domain="integration.local"' in p.stdout.decode()
-    ).exec(["cat", "/var/snap/k8s/common/args/kubelet"])
+    for instance in (joining_cplane_node, joining_worker_node):
+        util.stubbornly(retries=5, delay_s=10).on(instance).until(
+            lambda p: yaml.safe_load(p.stdout).get("clusterDomain")
+            == "integration.local"
+        ).exec(["cat", config.KUBELET_DYNAMIC_CONFIG_FILE])
