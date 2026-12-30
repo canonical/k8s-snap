@@ -40,7 +40,7 @@ METRICS_SERVER_ROCK_TAG = "main"
 METRICS_SERVER_VERSION = "0.7.2"
 RAWFILE_LOCALPV_ROCK_REPO = "https://github.com/canonical/rawfile-localpv-rock"
 RAWFILE_LOCALPV_ROCK_TAG = "main"
-RAWFILE_LOCALPV_VERSION = "0.8.3"
+RAWFILE_LOCALPV_VERSION = "0.16.0"
 SNAPCRAFT_C_COMPONENTS = ["libmnl", "libnftnl", "iptables"]
 SNAPCRAFT_GO_COMPONENTS = [
     "runc",
@@ -231,23 +231,25 @@ def rock_metrics_server(manifest, extra_files):
 def rock_rawfile_localpv(manifest, extra_files):
     LOG.info("Generating SBOM info for rawfile-localpv rock")
 
-    with util.git_repo(RAWFILE_LOCALPV_ROCK_REPO, RAWFILE_LOCALPV_ROCK_TAG) as dir:
-        rock_repo_commit = util.parse_output(["git", "rev-parse", "HEAD"], cwd=dir)
-        rockcraft = (dir / RAWFILE_LOCALPV_VERSION / "rockcraft.yaml").read_text()
+    with util.git_repo(RAWFILE_LOCALPV_ROCK_REPO, RAWFILE_LOCALPV_ROCK_TAG) as d:
+        rock_repo_commit = util.parse_output(["git", "rev-parse", "HEAD"], cwd=d)
+        # TODO(ben): This should not be hard coded.
+        rockcraft = (d / f"{RAWFILE_LOCALPV_VERSION}/rockcraft.yaml").read_text()
+        requirements = (d / f"{RAWFILE_LOCALPV_VERSION}/requirements.txt").read_text()
 
-    rawfile_part = yaml.safe_load(rockcraft)["parts"]["rawfile"]
-    repo_url = rawfile_part["source"]
-    repo_tag = "main"
-    repo_commit = rawfile_part["source-commit"]
-
-    # The rock builds from a pinned commit of the fork, so read requirements there.
-    with util.git_repo(repo_url, repo_tag, shallow=False) as dir:
-        requirements = util.parse_output(
-            ["git", "show", f"{repo_commit}:requirements.txt"], cwd=dir
+        extra_files[f"rawfile-localpv/{RAWFILE_LOCALPV_VERSION}/rockcraft.yaml"] = (
+            rockcraft
+        )
+        extra_files[f"rawfile-localpv/{RAWFILE_LOCALPV_VERSION}/requirements.txt"] = (
+            requirements
         )
 
-    extra_files["rawfile-localpv/rockcraft.yaml"] = rockcraft
-    extra_files["rawfile-localpv/requirements.txt"] = requirements + "\n"
+        rockcraft_yaml = yaml.safe_load(rockcraft)
+        repo_url = rockcraft_yaml["parts"]["rawfile"]["source"]
+        repo_tag = rockcraft_yaml["parts"]["rawfile"]["source-tag"]
+
+    with util.git_repo(repo_url, repo_tag) as dir:
+        repo_commit = util.parse_output(["git", "rev-parse", "HEAD"], cwd=dir)
 
     manifest["rocks"]["rawfile-localpv"] = {
         "rock-source": {
@@ -258,8 +260,8 @@ def rock_rawfile_localpv(manifest, extra_files):
         },
         "language": "python",
         "details": [
-            "rawfile-localpv/rockcraft.yaml",
-            "rawfile-localpv/requirements.txt",
+            f"rawfile-localpv/{RAWFILE_LOCALPV_VERSION}/rockcraft.yaml",
+            f"rawfile-localpv/{RAWFILE_LOCALPV_VERSION}/requirements.txt",
         ],
         "source": {
             "type": "git",

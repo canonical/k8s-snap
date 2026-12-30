@@ -107,12 +107,12 @@ ghcr.io/canonical/cilium-operator-generic:1.15.2-ck2
 ghcr.io/canonical/cilium:1.15.2-ck2
 ghcr.io/canonical/coredns:1.11.1-ck4
 ghcr.io/canonical/k8s-snap/pause:3.10
-ghcr.io/canonical/k8s-snap/sig-storage/csi-node-driver-registrar:v2.10.1
-ghcr.io/canonical/k8s-snap/sig-storage/csi-provisioner:v5.0.1
-ghcr.io/canonical/k8s-snap/sig-storage/csi-resizer:v1.11.1
-ghcr.io/canonical/k8s-snap/sig-storage/csi-snapshotter:v8.0.1
+ghcr.io/canonical/csi-node-driver-registrar:2.17.0-ck0
+ghcr.io/canonical/csi-provisioner:6.3.0-ck0
+ghcr.io/canonical/csi-resizer:2.2.1-ck0
+ghcr.io/canonical/csi-snapshotter:8.6.0-ck0
 ghcr.io/canonical/metrics-server:0.7.0-ck2
-ghcr.io/canonical/rawfile-localpv:0.8.2
+ghcr.io/canonical/rawfile-localpv:0.16.0-ck0
 ```
 
 A list of images can also be found in the `images.txt` file when the
