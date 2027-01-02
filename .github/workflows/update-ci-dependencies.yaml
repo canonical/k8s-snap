@@ -36,7 +36,7 @@ jobs:
 
       - name: Create pull request
         if: steps.check.outputs.has-changes == 'true'
-        uses: peter-evans/create-pull-request@9f65713476493cc4f5e5936bffc153e912e103d6 # v8
+        uses: peter-evans/create-pull-request@ed93a59139395e0bda6bede05b747788823fdab4 # v8
         with:
           commit-message: "ci: update GitHub Actions to latest versions"
           title: "ci: update GitHub Actions to latest versions"
@@ -76,7 +76,7 @@ jobs:
 
       - name: Create pull request
         if: steps.check.outputs.has-changes == 'true'
-        uses: peter-evans/create-pull-request@9f65713476493cc4f5e5936bffc153e912e103d6 # v8
+        uses: peter-evans/create-pull-request@ed93a59139395e0bda6bede05b747788823fdab4 # v8
         with:
           commit-message: "ci: update pip dependencies"
           title: "ci: update pip dependencies"
