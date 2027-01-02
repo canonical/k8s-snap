@@ -302,6 +302,17 @@ k8s::common::validate_env() {
   done
 }
 
+# Print the variables of an environment file, one 'KEY=value' per line, without blank lines and comments.
+# Values are literal, except that a pair of quotes around the whole value is removed.
+# Example: 'k8s::common::read_env_file "$SNAP_COMMON/args/snap-env"'
+k8s::common::read_env_file() {
+  sed -E \
+    -e '/^[[:space:]]*($|#)/d' \
+    -e 's/^([^=]*=)"(.*)"[[:space:]]*$/\1\2/' \
+    -e "s/^([^=]*=)'(.*)'[[:space:]]*$/\1\2/" \
+    "$1"
+}
+
 # Execute a "$SNAP/bin/$service" with arguments from "$SNAP_DATA/args/$service" and optional additional args
 # Environment variables are loaded from "$SNAP_DATA/args/$service-env" and "$SNAP_DATA/args/snap-env"
 # Example: 'k8s::common::execute kubelet' or 'k8s::common::execute k8s status'
@@ -326,14 +337,14 @@ k8s::common::execute() {
 
   # Load global environment variables if the file exists
   if [[ -f "${SNAP_COMMON}/args/snap-env" ]]; then
-    mapfile -t global_vars < <(grep -vE '^[[:space:]]*($|#)' "${SNAP_COMMON}/args/snap-env")
+    mapfile -t global_vars < <(k8s::common::read_env_file "${SNAP_COMMON}/args/snap-env")
     all_env_vars+=("${global_vars[@]}")
   fi
 
   # Load service-specific environment variables if the file exists
   # Service-specific environment variables take precedence over global environment variables.
   if [[ -f "${SNAP_COMMON}/args/${service_name}-env" ]]; then
-    mapfile -t service_vars < <(grep -vE '^[[:space:]]*($|#)' "${SNAP_COMMON}/args/${service_name}-env")
+    mapfile -t service_vars < <(k8s::common::read_env_file "${SNAP_COMMON}/args/${service_name}-env")
     all_env_vars+=("${service_vars[@]}")
   fi
 
@@ -345,7 +356,7 @@ k8s::common::execute() {
   export GOTRACEBACK="crash"
 
   if (( ${#all_env_vars[@]} > 0 )); then
-    exec env -S "${all_env_vars[@]}" "${SNAP}/bin/${service_name}" "${args[@]}"
+    exec env "${all_env_vars[@]}" "${SNAP}/bin/${service_name}" "${args[@]}"
   else
     exec "${SNAP}/bin/${service_name}" "${args[@]}"
   fi
