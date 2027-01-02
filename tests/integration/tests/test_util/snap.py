@@ -39,10 +39,10 @@ def filter_arch_and_flavor(channels: List[dict], arch: str, flavor: str) -> List
     """Filter available channels by architecture and match them with a given regex pattern
     for a flavor."""
     if flavor == "strict":
-        pattern = re.compile(r"(\d+)\.(\d+)\/(" + "|".join(RISK_LEVELS) + ")")
+        pattern = re.compile(r"(\d+)\.(\d+)\/(" + "|".join(RISK_LEVELS) + r")\Z")
     else:
         pattern = re.compile(
-            r"(\d+)\.(\d+)-" + re.escape(flavor) + r"\/(" + "|".join(RISK_LEVELS) + ")"
+            r"(\d+)\.(\d+)-" + re.escape(flavor) + r"\/(" + "|".join(RISK_LEVELS) + r")\Z"
         )
 
     matched_channels = []

@@ -662,3 +662,46 @@ def test_get_most_stable_channels_caps_by_arch_and_flavor_latest_edge(
         "1.37-classic/candidate",
         "1.36-classic/stable",
     ]
+
+
+def test_filter_arch_and_flavor_rejects_branch_channel_names():
+    channels = [
+        {
+            "channel": {
+                "name": "1.37-classic/stable",
+                "architecture": "amd64",
+            }
+        },
+        {
+            "channel": {
+                "name": "1.37-classic/stable/pr-123",
+                "architecture": "amd64",
+            }
+        },
+        {
+            "channel": {
+                "name": "1.37-classic/stable-extra",
+                "architecture": "amd64",
+            }
+        },
+        {
+            "channel": {
+                "name": "1.37/stable",
+                "architecture": "amd64",
+            }
+        },
+        {
+            "channel": {
+                "name": "1.37/stable/pr-123",
+                "architecture": "amd64",
+            }
+        },
+    ]
+
+    assert snap.filter_arch_and_flavor(channels, "amd64", "classic") == [
+        ("1.37-classic/stable", 1, 37, "stable")
+    ]
+    assert snap.filter_arch_and_flavor(channels, "amd64", "strict") == [
+        ("1.37/stable", 1, 37, "stable")
+    ]
+
